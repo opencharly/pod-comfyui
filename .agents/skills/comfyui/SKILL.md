@@ -234,6 +234,31 @@ every manifest model is showcased — or listed in `templates/allowlist.tsv` wit
 That is the point; the allow-list is the explicit escape hatch.
 
 
+## Nodes 2.0 and the pixi platform
+
+**Nodes 2.0 is the pod default.** The frontend's Vue node renderer is the setting
+`Comfy.VueNodes.Enabled`; the launcher seeds it `true` in
+`user/default/comfy.settings.json` **only when the key is absent**, so a user who turns it off keeps
+their choice and every other setting is preserved. `comfyui-nodes-2-default` asserts the key is
+present in the file the frontend reads at start.
+
+**The lock is resolved for the platform the env installs on.** `pixi.toml` declares the platform
+inline as `platforms = [{ name = "linux-64-glibc-2-39", platform = "linux-64", glibc = "2.39" }]`,
+so pixi resolves the platform as `linux-64-glibc-2-39` and `pixi.lock` carries that platform entry.
+A lock resolved for a bare `linux-64` cannot install against a manifest that names
+`linux-64-glibc-2-39`:
+
+```
+× the lock file has no entry for platform 'linux-64-glibc-2-39' in environment 'default'
+```
+
+The platform must be declared **here**, not left to the builder: charly 2026.330.2107 removed the
+builder's `[system-requirements]` injection, so a candy that relied on the injection now resolves
+for a bare `linux-64` and no longer matches its glibc lock. Use the inline `platforms` spelling,
+not `[system-requirements]`: pixi 0.84.2 deprecates the section and prints a warning when it parses
+the manifest, while the inline form is warning-free and resolves the same platform. `pixi lock
+--check` on pixi 0.84.2 reports the committed lock up to date.
+
 ## Related
 
 - `/charly-image:image` — image family umbrella (`candy:` image entries — those carrying `base:`/`from:` — in `charly.yml`, build/validate/inspect/list)
