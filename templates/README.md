@@ -79,8 +79,8 @@ and `--manifest`, it additionally proves each committed UI is a fresh flatten of
 its source.
 
 `templates/allowlist.tsv` is `model_file<TAB>reason<TAB>decision`: the escape
-hatch for a LoRA that is installed but not wired into the curated set. It stays
-header-only until such a row exists.
+hatch for a LoRA that is installed but not wired into the curated set. It
+currently lists `loras/pytorch_lora_weights.safetensors` and its reason.
 
 ## The converter's two stages
 
