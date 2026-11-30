@@ -1210,24 +1210,17 @@ check-comfyui-pod:
               command:
                 in_container: false
                 command: ${CHARLY_BIN} box inspect comfyui-cdi
-            - check: the shared LoRA shelf is a nested mount inside the shared model store — a marker written into the shelf's host directory appears at /home/user/ComfyUI/models/loras
+            - check: the shared LoRA shelf is realized as ONE box-wide named volume — `charly volume list` reports `charly-shared-comfyui-cdi-shared-loras` with the (shared) marker, not the per-deploy `charly-check-comfyui-pod-shared-loras`
               id: comfyui-shared-loras
               context:
                 - runtime
               exit_status: 0
               stdout:
-                - contains: COMFY-LORAS-SHARED-OK
+                - contains: charly-shared-comfyui-cdi-shared-loras
+                - contains: (shared)
               command:
                 in_container: false
-                command: |
-                    set -eu
-                    shelf="$HOME/.local/share/charly/models/comfyui/models/loras"
-                    mkdir -p "$shelf"
-                    marker=".charly-shared-loras-probe"
-                    : > "$shelf/$marker"
-                    ${CHARLY_BIN} cmd check-comfyui-pod "test -f /home/user/ComfyUI/models/loras/$marker"
-                    rm -f "$shelf/$marker"
-                    echo COMFY-LORAS-SHARED-OK
+                command: ${CHARLY_BIN} volume list check-comfyui-pod
             - check: the ComfyUI HTTP API answers on its published port
               id: comfyui-api
               http:

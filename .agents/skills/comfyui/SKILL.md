@@ -199,6 +199,13 @@ Because it replaces the `loras` directory inside the `comfyui` volume, treat it 
 shelf: anything you drop there shows up in ComfyUI's LoraLoader, and anything trained in the
 toolkit pod appears without a restart.
 
+With NO `shared-loras` placement, the shelf realizes as the box-wide named volume
+`charly-shared-comfyui-cdi-shared-loras` — one shelf per image box, mounted by every comfyui
+deployment. That named volume is mounted OVER the `loras` subdirectory of the model store, so the
+two pods meet on ONE host directory only when BOTH bind the same path (the yaml above); a named
+shelf and the toolkit's host bind are distinct stores. Both shapes are correct; pick per operator
+(the bed proves the realized name with `charly volume list check-comfyui-pod`).
+
 ## Curated templates (the Templates dialog)
 
 The pod installs `templates/` as a pod-owned custom-node module in the state volume
