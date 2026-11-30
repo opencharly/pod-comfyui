@@ -23,7 +23,6 @@ import pathlib
 import sys
 
 MODEL_SUFFIXES = (".safetensors", ".sft", ".ckpt", ".gguf", ".bin")
-MODEL_KEYS = ("ckpt_name", "unet_name", "clip_name", "vae_name", "lora_name", "model_name")
 
 
 def referenced_models(template: dict) -> set[str]:
