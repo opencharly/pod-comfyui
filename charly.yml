@@ -1,3 +1,35 @@
+#  opencharly/pod-comfyui — the ComfyUI service: the `comfyui` candy, its pixi
+#  environment, models dir and scripts at the repo root, and now the `comfyui-cdi`
+#  image box and its disposable R10 bed, which live HERE with the service they test
+#  (AGENTS.md "Repo classes and naming": a bed lives with the thing it tests).
+#
+#  A standalone consumer declares what a copy inside a distro inherited: the base
+#  as a NAMESPACED import at the project root (a namespace mounted by a discovered
+#  document does not resolve a box's own `base:`), and the pixi/aur builder
+#  vocabulary (a builder map does not cross a namespace boundary).
+defaults:
+    platform:
+        - linux/amd64
+    tag: auto
+    registry: ghcr.io/opencharly
+    build:
+        - pac
+    builder:
+        aur: arch.arch-builder
+        cargo: arch.arch-builder
+        npm: arch.arch-builder
+        pixi: arch.arch-builder
+    merge:
+        auto: false
+        max_mb: 128
+import:
+    - cachyos: '@github.com/opencharly/distro-cachyos:v2026.331.0132'
+    - arch: '@github.com/opencharly/distro-arch:v2026.330.1808'
+    - podcdi: '@github.com/opencharly/pod-cdi:v2026.329.2115'
+discover:
+    - path: box
+      recursive: true
+
 comfyui:
     candy:
         description: |
@@ -28,7 +60,7 @@ comfyui:
         # layer's `nvidia-ctk` assertions as failures on a pod that must never have
         # `nvidia-ctk` at all (opencharly/pod-comfyui#24). The substrate belongs to the box.
         require:
-            - '@github.com/opencharly/layer-supervisord:v2026.271.1817'
+            - '@github.com/opencharly/layer-supervisord:v2026.314.0710'
         env:
             # A host-owned bind makes charly run the container as root under its keep-id
             # mapping, where the runtime HOME is /root — while the state volume and the
@@ -242,10 +274,23 @@ comfyui:
                   echo "the declared model set is empty; nothing to verify"
                   exit 0
                 fi
-                if [ -s "${BASE}/model-set-fetch.log" ] && grep -qE 'FAILED|SHA MISMATCH' "${BASE}/model-set-fetch.log"; then
-                  echo "the fetch reported a failure:" >&2
-                  grep -E 'FAILED|SHA MISMATCH' "${BASE}/model-set-fetch.log" >&2
-                  exit 1
+                # ONLY the CURRENT run counts. The log is appended across container restarts, one
+                # '=== fetch start <ts> ===' marker per run, so a failure from an OLD run must not keep
+                # this check red forever (opencharly/pod-comfyui#61: a SHA MISMATCH at line 93 of 14
+                # runs kept two consecutive live checks red, while the last run ended
+                # '=== fetch done ===' and every declared file hashed to its manifest value).
+                if [ -s "${BASE}/model-set-fetch.log" ]; then
+                  run_start=$(grep -n '^=== fetch start ' "${BASE}/model-set-fetch.log" | tail -1 | cut -d: -f1 || true)
+                  if [ -n "${run_start:-}" ]; then
+                    current_run=$(tail -n +"${run_start}" "${BASE}/model-set-fetch.log")
+                  else
+                    current_run=$(cat "${BASE}/model-set-fetch.log")
+                  fi
+                  if printf '%s\n' "${current_run}" | grep -qE 'FAILED|SHA MISMATCH'; then
+                    echo "the CURRENT fetch run reported a failure:" >&2
+                    printf '%s\n' "${current_run}" | grep -E 'FAILED|SHA MISMATCH' >&2
+                    exit 1
+                  fi
                 fi
                 # Wait, BOUNDED, for the first file to land. The set is ordered smallest-first,
                 # so the 335 MB VAE arrives in well under this; the bound exists only to turn a
@@ -479,9 +524,38 @@ comfyui:
                   END { if (buf ~ /(^|[[:space:]])exec[[:space:]]/ && buf ~ /main\.py/) print buf }
                 ' "${LAUNCHER}")
                 if [ -z "${launch}" ]; then
-                  echo "no 'exec python ... main.py' launch line in ${LAUNCHER}" >&2
+                  echo "no 'exec ... main.py' launch line in ${LAUNCHER}" >&2
                   exit 1
                 fi
+                # The launch must run the PIXI interpreter, never bare `python`: the pixi env
+                # ships `python3` only, so `exec python` resolves to the distro interpreter,
+                # which has no PyYAML, and main.py's `from app import governance` → `import
+                # yaml` dies at import (opencharly/pod-comfyui#52 — three spawns, then FATAL).
+                # The launcher may name the interpreter LITERALLY or through a variable it assigns
+                # a pixi path to. The emitted script does the latter
+                # (`COMFY_PY="${HOME}/.pixi/envs/default/bin/python3"` then `exec "${COMFY_PY}" …`),
+                # so this arm resolves the exec's PROGRAM through its assignment in the same file.
+                # Demanding one spelling of the path made this check red on a launcher that already
+                # runs the right interpreter (measured on the comfyui bed, 2026.331.0347).
+                interp_ok=0
+                case " ${launch} " in *".pixi/envs/"*"python"*) interp_ok=1 ;; esac
+                if [ "${interp_ok}" -eq 0 ]; then
+                  exec_var=$(printf '%s\n' "${launch}" | sed -nE 's/^[[:space:]]*exec[[:space:]]+"?[$][{]?([A-Za-z_][A-Za-z0-9_]*)[}]?"?([[:space:]]|$).*/\1/p')
+                  if [ -n "${exec_var}" ] && grep -qE "^[[:space:]]*(export[[:space:]]+)?${exec_var}=[\"']?[^\"']*\.pixi/envs/[^\"']*python" "${LAUNCHER}"; then
+                    interp_ok=1
+                  fi
+                fi
+                if [ "${interp_ok}" -eq 0 ]; then
+                  echo "the launch line in ${LAUNCHER} must run the pixi env interpreter, not bare python:" >&2
+                  echo "launch line: ${launch}" >&2
+                  exit 1
+                fi
+                case " ${launch} " in
+                  *"exec python "*)
+                    echo "the launch line in ${LAUNCHER} still runs bare 'python': ${launch}" >&2
+                    exit 1
+                    ;;
+                esac
                 # Dynamic VRAM is ON by default for torch >= 2.8 on Nvidia. The launch must carry
                 # --vram-headroom and must NOT carry a mode flag that disables the allocator.
                 missing=
@@ -702,7 +776,23 @@ comfyui:
                 # --disable-smart-memory, the legacy aggressive-offload switch. --vram-headroom is
                 # the one policy knob: VRAM kept completely free, counting other apps (declared as
                 # COMFYUI_VRAM_HEADROOM, default 1, overridable per deploy).
-                exec python /opt/comfyui/main.py --listen 0.0.0.0 --port 8188 \
+                # INTERPRETER: launch under the pixi environment's own interpreter, never bare
+                # `python`. The pixi env's bin dir is on PATH, but it ships `python3` and no bare
+                # `python`, so `exec python` falls through to the distro interpreter — and
+                # ComfyUI's main.py imports app.governance, whose first line is `import yaml`,
+                # which the pixi env has (pixi.toml: pyyaml) and the distro Python does not.
+                # The result is a crash-on-import that supervisord retries three times and gives
+                # up on (opencharly/pod-comfyui#52). Refuse to start without the env interpreter
+                # rather than inherit whatever PATH resolves to.
+                COMFY_PY="${HOME}/.pixi/envs/default/bin/python3"
+                if [ ! -x "${COMFY_PY}" ]; then
+                  echo "start-comfyui: no pixi interpreter at ${COMFY_PY} — the environment this" >&2
+                  echo "start-comfyui: launch depends on is missing; refusing to run another" >&2
+                  echo "start-comfyui: interpreter's python against ComfyUI's imports" >&2
+                  exit 78
+                fi
+                echo "start-comfyui: interpreter ${COMFY_PY} ($("${COMFY_PY}" -V 2>&1))"
+                exec "${COMFY_PY}" /opt/comfyui/main.py --listen 0.0.0.0 --port 8188 \
                   --enable-manager --base-directory "${BASE}" \
                   --vram-headroom "${COMFYUI_VRAM_HEADROOM}"
             - check: the image records the ComfyUI release tag it was built from
@@ -920,3 +1010,183 @@ comfyui-layer-skill:
         name: comfyui-layer
         family: comfyui
         owner: comfyui
+
+# Disposable R10 pod bed for the comfyui-cdi image.
+check-comfyui-pod:
+    pod:
+        image: comfyui-cdi
+        disposable: true
+        lifecycle: dev
+        # The model cache is a HOST directory shared with the live ComfyUI deployment and the
+        # other ComfyUI beds, so the ~12 GB Z-Image set is fetched once, not once per run. The
+        # parent `comfyui` volume stays a FRESH named volume: only models are shared, while
+        # every mutable state file (custom_nodes, user, database) is still seeded from zero.
+        volume:
+            - name: comfyui-models
+              type: bind
+              host: ~/.local/share/charly/models/comfyui/models
+              path: /home/user/ComfyUI/models
+        # GPU-CDI pod on the refcounted axis: the bed asserts a CUDA device below, so it must
+        # claim the card through the arbiter (the older bed omitted this claim).
+        requires_shared: [nvidia-gpu]
+        description: >-
+            Sole proof that the ComfyUI pod built through the CDI base RUNS, that the
+            runtime injects the host driver (no baked user-space), and that the API
+            answers on 8188.
+        plan:
+            - check: the ComfyUI HTTP API answers on its published port
+              id: comfyui-api
+              http:
+                http: http://127.0.0.1:${HOST_PORT:8188}/system_stats
+                status: 200
+              # On a FRESH volume the server is still fetching its model when this
+              # first runs (pod-comfyui's own runtime check measures the same); the window makes
+              # a cold boot a wait instead of a failure.
+              eventually: 300s
+              retry_interval: 10s
+              context:
+                - runtime
+            - check: the running server reports the ComfyUI release this box pins (0.46.1)
+              id: comfyui-served-version
+              http:
+                http: http://127.0.0.1:${HOST_PORT:8188}/system_stats
+                status: 200
+                body:
+                    - contains: '"comfyui_version": "0.46.1"'
+              eventually: 300s
+              retry_interval: 10s
+              context: [runtime]
+            - check: the bound pod runs with the image user's HOME, so the state volume and the models bind are used
+              id: comfyui-home-pinned
+              context: [runtime]
+              exit_status: 0
+              command:
+                command: |
+                  set -eu
+                  test "$(printenv HOME)" = /home/user
+                  test -s "/home/user/ComfyUI/models/checkpoints/$COMFYUI_MODEL"
+              # This bed is a host-owned bind: the nested `comfyui-models` volume at
+              # /home/user/ComfyUI/models makes charly run the container as root under keep-id,
+              # where HOME is /root. The check is RED before the candy pins HOME and GREEN after.
+            - check: ComfyUI sees a CUDA device — the runtime injected the host driver
+              id: comfyui-cuda-device
+              # `type` is the torch device type on each entry of `/system_stats.devices`
+              # (ComfyUI v0.45.3 server.py: `"type": d.type`), so it reads "cuda" only when the
+              # container actually resolved a GPU — which is what the CDI injection is for. An
+              # image that baked no driver and got no injection reports "cpu". Asserted through
+              # the documented `http:` verb with a body contains matcher, exactly as pod-comfyui
+              # asserts its own `/system_stats` liveness, so no tool has to exist in the image.
+              http:
+                http: http://127.0.0.1:${HOST_PORT:8188}/system_stats
+                status: 200
+                body:
+                    - contains: '"type": "cuda"'
+              eventually: 300s
+              retry_interval: 10s
+              context: [runtime]
+            - check: no host-side nvidia-ctk is baked into the image
+              id: comfyui-no-baked-driver
+              # The LIBRARY half of "no baked driver" cannot be decided HERE: the CDI runtime
+              # mounts the HOST's library into this very container, so a path probe under
+              # /usr/lib{,64} finds the injected file on a CORRECT image. That half is proven at
+              # build time by layer-cdi's `cdi-no-baked-driver-libs`, which runs where no
+              # injection exists — one canonical assertion, not two. `nvidia-ctk` is different:
+              # it is a HOST CLI that no CDI spec injects, so its absence here IS the image's own
+              # state.
+              context: [runtime]
+              command:
+                command: |
+                  ! command -v nvidia-ctk
+                in_container: true
+
+# Disposable R10 bed for the comfyui-cdi image: the real generation round-trip and the
+# shipping candy's own contract (pinned tag, app/state split, no Manager checkout).
+check-cachyos-comfyui-pod:
+    pod:
+        image: comfyui-cdi
+        disposable: true
+        lifecycle: dev
+        # Shared model cache, fresh state: see check-comfyui-pod.
+        volume:
+            - name: comfyui-models
+              type: bind
+              host: ~/.local/share/charly/models/comfyui/models
+              path: /home/user/ComfyUI/models
+        description: Sole proof the CachyOS GPU comfyui-cdi image-generation server composes and serves on the Arch CUDA base. Builds and deploys the comfyui-cdi pod and runs the inherited comfyui + dbus baked checks (ComfyUI HTTP UI liveness plus service/port/file/command probes) AND the shipping candy's own contract — the pinned upstream tag, the app/state split (application in the image at /opt/comfyui, every mutable byte in the volume via --base-directory), the absence of the retired ltdrdata Manager checkout, and a real generation round trip (POST /prompt, then the SAME prompt id recorded success in /history).
+        requires_shared: [nvidia-gpu]
+        plan:
+            - check: the serving ComfyUI reports the VERSION this bed pins, from its own API
+              id: comfyui-pinned-version
+              context: [runtime]
+              timeout: 30s
+              eventually: 3m
+              retry_interval: 2s
+              http:
+                http: http://127.0.0.1:${HOST_PORT:8188}/system_stats
+                status: 200
+                body:
+                  - contains: '"comfyui_version": "0.46.1"'
+            - check: the APPLICATION lives in the image at the pinned tag, not in the state volume
+              id: comfyui-app-in-image
+              context: [runtime]
+              exit_status: 0
+              command:
+                command: |
+                  set -eu
+                  test -s /opt/comfyui/.charly-ref
+                  grep -qx 'v0.46.1' /opt/comfyui/.charly-ref
+                  test -x /opt/comfyui/start-comfyui.sh
+                  # the volume path must NOT hold the application
+                  test ! -e "${HOME}/ComfyUI/main.py"
+            - check: the retired ltdrdata Manager checkout is ABSENT — the built-in manager replaces it
+              id: comfyui-legacy-manager-absent
+              context: [runtime]
+              exit_status: 0
+              command:
+                command: |
+                  set -eu
+                  test ! -e /opt/comfyui/custom_nodes/ComfyUI-Manager
+            - check: the state tree the start script seeds is complete, inside the volume
+              id: comfyui-state-tree
+              context: [runtime]
+              exit_status: 0
+              command:
+                command: |
+                  set -eu
+                  for d in custom_nodes input output user models/checkpoints models/loras; do
+                    test -d "${HOME}/ComfyUI/$d" || { echo "missing state dir: $d" >&2; exit 1; }
+                  done
+            - check: a REAL generation round trip — the prompt is queued and the SAME prompt id reports success in /history
+              id: comfyui-generation-roundtrip
+              context: [runtime]
+              timeout: 300s
+              exit_status: 0
+              command:
+                # IN the container, not on the host: the workflow must name the checkpoint the
+                # CONTAINER has, and $COMFYUI_MODEL only exists in its environment. A host-side
+                # ${COMFYUI_MODEL} does not resolve and the step SKIPS -- measured on run
+                # 2026.319.0028 ("unresolved variables"), which is a green over nothing.
+                in_container: true
+                command: |
+                  set -eu
+                  base="http://127.0.0.1:8188"
+                  test -n "$COMFYUI_MODEL"
+                  wf='{"3":{"class_type":"KSampler","inputs":{"seed":7,"steps":4,"cfg":8,"sampler_name":"euler","scheduler":"normal","denoise":1,"model":["4",0],"positive":["6",0],"negative":["7",0],"latent_image":["5",0]}},"4":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":"'"$COMFYUI_MODEL"'"}},"5":{"class_type":"EmptyLatentImage","inputs":{"width":64,"height":64,"batch_size":1}},"6":{"class_type":"CLIPTextEncode","inputs":{"text":"a red cube","clip":["4",1]}},"7":{"class_type":"CLIPTextEncode","inputs":{"text":"blurry","clip":["4",1]}},"8":{"class_type":"VAEDecode","inputs":{"samples":["3",0],"vae":["4",2]}},"9":{"class_type":"SaveImage","inputs":{"filename_prefix":"bed","images":["8",0]}}}'
+                  pid=$(curl -fsS -X POST -H 'Content-Type: application/json' \
+                          --data "{\"prompt\":${wf},\"client_id\":\"charly-bed\"}" "$base/prompt" \
+                        | sed -E 's/.*"prompt_id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+                  test -n "$pid"
+                  echo "queued prompt_id=$pid"
+                  i=0
+                  while [ "$i" -lt 100 ]; do
+                    h=$(curl -fsS "$base/history/$pid" || true)
+                    case "$h" in
+                      *"\"$pid\""*)
+                        case "$h" in
+                          *'"status_str": "success"'*|*'"completed": true'*) echo "history: $pid succeeded"; exit 0 ;;
+                        esac ;;
+                    esac
+                    i=$((i+1)); sleep 2
+                  done
+                  echo "prompt $pid did not reach success in /history" >&2
+                  exit 1
