@@ -112,20 +112,6 @@ def iter_strings(value):
             yield from iter_strings(item)
 
 
-def ui_model_refs(doc):
-    refs = set()
-    for node in doc.get("nodes") or []:
-        if node.get("type") in DOC_ONLY:
-            continue
-        for value in iter_strings(node.get("widgets_values")):
-            if is_model_ref(value):
-                refs.add(value)
-        for value in iter_strings(node.get("_inlined_inputs") or {}):
-            if is_model_ref(value):
-                refs.add(value)
-    return refs
-
-
 def api_model_refs(doc):
     refs = set()
     for node in doc.values():
@@ -323,7 +309,7 @@ for path in ui_files:
         doc = load_json(path)
     except (json.JSONDecodeError, OSError):
         continue
-    ui_refs.update(ui_model_refs(doc))
+    ui_refs.update(_converter.ui_model_refs(doc))
 
 api_refs = set()
 for path in api_files:

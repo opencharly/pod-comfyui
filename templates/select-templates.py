@@ -37,24 +37,12 @@ def _converter():
     sys.exit("select-templates: cannot find ui-to-api.py next to templates/")
 
 
-MODEL_SUFFIXES = _converter().MODEL_SUFFIXES
+_MOD = _converter()
 
 
 def referenced_models(template: dict) -> set[str]:
-    """Every model file name the graph's nodes reference, by input key."""
-    out = set()
-    for node in template.get("nodes", []):
-        widgets = node.get("widgets_values")
-        if not isinstance(widgets, list):
-            continue
-        for value in widgets:
-            if isinstance(value, str) and value.endswith(MODEL_SUFFIXES):
-                out.add(pathlib.Path(value).name)
-        # subgraph-bearing templates keep inputs under `inputs`
-        for value in (node.get("inputs") or {}).values() if isinstance(node.get("inputs"), dict) else ():
-            if isinstance(value, str) and value.endswith(MODEL_SUFFIXES):
-                out.add(pathlib.Path(value).name)
-    return out
+    """Every model file name the graph's nodes reference, via the converter's ONE extractor."""
+    return {pathlib.Path(value).name for value in _MOD.ui_model_refs(template)}
 
 
 def load_requirements(path: pathlib.Path) -> dict[str, int]:

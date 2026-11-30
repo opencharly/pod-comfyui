@@ -218,7 +218,7 @@ patching upstream, and it never touches a user's own workflows.
 | `sd15-baseline` | the classic checkpoint T2I path | `v1-5-pruned-emaonly-fp16` (env-sourced) |
 | `sam3d-body` | **SAM 3D Body** pose/mesh pipeline (video-shaped): tracking + detector + MoGe geometry → `Save3DAdvanced` + `SaveVideo` | sam_3d_body_dinov3_bf16, sam3.1_multiplex, rt_detr_v4-x-hgnet, moge_2_vitl |
 
-**Open one:** `http://<pod>:8188/?template=<slug>&source=charly_templates` (the frontend's
+**Open one:** `http://<pod>:8188/?template=charly-<slug>&source=charly_templates` (the frontend's
 Templates dialog lists them under "charly_templates" as well). A first open after an image update
 may need a page reload: the module is refreshed at start.
 
