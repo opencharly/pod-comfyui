@@ -888,7 +888,7 @@ comfyui:
               # On a FRESH volume the server is still fetching a 2 GB checkpoint when this runs;
               # a single-shot probe gets "connection reset by peer" (measured). The window makes
               # a cold boot a wait instead of a failure.
-              eventually: 5m
+              eventually: 10m
               retry_interval: 10s
               http:
                 http: http://127.0.0.1:${HOST_PORT:8188}/system_stats
@@ -1021,15 +1021,11 @@ check-comfyui-pod:
         image: comfyui-cdi
         disposable: true
         lifecycle: dev
-        # The model cache is a HOST directory shared with the live ComfyUI deployment and the
-        # other ComfyUI beds, so the ~12 GB Z-Image set is fetched once, not once per run. The
-        # parent `comfyui` volume stays a FRESH named volume: only models are shared, while
-        # every mutable state file (custom_nodes, user, database) is still seeded from zero.
-        volume:
-            - name: comfyui-models
-              type: bind
-              host: ~/.local/share/charly/models/comfyui/models
-              path: /home/user/ComfyUI/models
+        # The candy declares the `comfyui` volume, which backs the WHOLE state tree. A deploy
+        # may bind only a volume the box DECLARES; inventing a nested `comfyui-models` name is
+        # rejected by the deploy contract (plugin-deploy-pod#116 / sdk#663). So the bed keeps a
+        # FRESH `comfyui` named volume and fetches the checkpoint and the first model-set file
+        # on first boot — which also exercises the fetch mechanism the checks assert.
         # GPU-CDI pod on the refcounted axis: the bed asserts a CUDA device below, so it must
         # claim the card through the arbiter (the older bed omitted this claim).
         requires_shared: [nvidia-gpu]
@@ -1046,7 +1042,7 @@ check-comfyui-pod:
               # On a FRESH volume the server is still fetching its model when this
               # first runs (pod-comfyui's own runtime check measures the same); the window makes
               # a cold boot a wait instead of a failure.
-              eventually: 300s
+              eventually: 10m
               retry_interval: 10s
               context:
                 - runtime
@@ -1057,7 +1053,7 @@ check-comfyui-pod:
                 status: 200
                 body:
                     - contains: '"comfyui_version": "0.46.1"'
-              eventually: 300s
+              eventually: 10m
               retry_interval: 10s
               context: [runtime]
             - check: the bound pod runs with the image user's HOME, so the state volume and the models bind are used
@@ -1069,9 +1065,10 @@ check-comfyui-pod:
                   set -eu
                   test "$(printenv HOME)" = /home/user
                   test -s "/home/user/ComfyUI/models/checkpoints/$COMFYUI_MODEL"
-              # This bed is a host-owned bind: the nested `comfyui-models` volume at
-              # /home/user/ComfyUI/models makes charly run the container as root under keep-id,
-              # where HOME is /root. The check is RED before the candy pins HOME and GREEN after.
+              # The candy pins HOME=/home/user so the state volume and the fetch paths are the
+              # image user's; the check is RED before the candy pins HOME and GREEN after. The bed
+              # carries no nested bind now: the deploy contract rejects an undeclared volume name,
+              # and the candy's `comfyui` volume backs the whole state tree.
             - check: ComfyUI sees a CUDA device — the runtime injected the host driver
               id: comfyui-cuda-device
               # `type` is the torch device type on each entry of `/system_stats.devices`
@@ -1085,7 +1082,7 @@ check-comfyui-pod:
                 status: 200
                 body:
                     - contains: '"type": "cuda"'
-              eventually: 300s
+              eventually: 10m
               retry_interval: 10s
               context: [runtime]
             - check: no host-side nvidia-ctk is baked into the image
@@ -1110,12 +1107,9 @@ check-cachyos-comfyui-pod:
         image: comfyui-cdi
         disposable: true
         lifecycle: dev
-        # Shared model cache, fresh state: see check-comfyui-pod.
-        volume:
-            - name: comfyui-models
-              type: bind
-              host: ~/.local/share/charly/models/comfyui/models
-              path: /home/user/ComfyUI/models
+        # Shared model cache, fresh state: see check-comfyui-pod. The bed keeps a FRESH
+        # `comfyui` named volume; an undeclared nested `comfyui-models` bind is rejected by the
+        # deploy contract (plugin-deploy-pod#116 / sdk#663).
         description: Sole proof the CachyOS GPU comfyui-cdi image-generation server composes and serves on the Arch CUDA base. Builds and deploys the comfyui-cdi pod and runs the inherited comfyui + dbus baked checks (ComfyUI HTTP UI liveness plus service/port/file/command probes) AND the shipping candy's own contract — the pinned upstream tag, the app/state split (application in the image at /opt/comfyui, every mutable byte in the volume via --base-directory), the absence of the retired ltdrdata Manager checkout, and a real generation round trip (POST /prompt, then the SAME prompt id recorded success in /history).
         requires_shared: [nvidia-gpu]
         plan:
@@ -1123,7 +1117,7 @@ check-cachyos-comfyui-pod:
               id: comfyui-pinned-version
               context: [runtime]
               timeout: 30s
-              eventually: 3m
+              eventually: 10m
               retry_interval: 2s
               http:
                 http: http://127.0.0.1:${HOST_PORT:8188}/system_stats

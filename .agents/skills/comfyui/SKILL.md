@@ -206,23 +206,22 @@ toolkit pod appears without a restart.
 their choice and every other setting is preserved. `comfyui-nodes-2-default` asserts the key is
 present in the file the frontend reads at start.
 
-**The lock is resolved for the platform the env installs on.** `pixi.toml` declares
-`[system-requirements] libc = { family = "glibc", version = "2.39" }`, so pixi resolves the platform
-as `linux-64-glibc-2-39` and `pixi.lock` carries that platform entry. A lock resolved for a bare
-`linux-64` cannot install against a manifest that names `linux-64-glibc-2-39`:
+**The lock is resolved for the platform the env installs on.** `pixi.toml` declares the platform
+inline as `platforms = [{ name = "linux-64-glibc-2-39", platform = "linux-64", glibc = "2.39" }]`,
+so pixi resolves the platform as `linux-64-glibc-2-39` and `pixi.lock` carries that platform entry.
+A lock resolved for a bare `linux-64` cannot install against a manifest that names
+`linux-64-glibc-2-39`:
 
 ```
 × the lock file has no entry for platform 'linux-64-glibc-2-39' in environment 'default'
 ```
 
-The section must be declared **here**, not left to the builder. charly 2026.330.2107 removed the
+The platform must be declared **here**, not left to the builder: charly 2026.330.2107 removed the
 builder's `[system-requirements]` injection, so a candy that relied on the injection now resolves
-for a bare `linux-64` and no longer matches its glibc lock. Declaring the section in `pixi.toml`
-makes the lock self-contained and independent of what the builder does. (pixi 0.84.2 deprecates the
-section in favour of the inline
-`platforms = [{ name = "linux-64-glibc-2-39", platform = "linux-64", glibc = "2.39" }]` spelling and
-accepts both; the section is kept because it is the shape this candy's lock was resolved with, and
-`pixi lock --check` on pixi 0.84.2 reports it up to date.)
+for a bare `linux-64` and no longer matches its glibc lock. Use the inline `platforms` spelling,
+not `[system-requirements]`: pixi 0.84.2 deprecates the section and prints a warning when it parses
+the manifest, while the inline form is warning-free and resolves the same platform. `pixi lock
+--check` on pixi 0.84.2 reports the committed lock up to date.
 
 ## Related
 
