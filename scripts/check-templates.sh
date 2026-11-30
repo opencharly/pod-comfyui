@@ -54,6 +54,7 @@ python3 -I - \
   "$UI_DIR" "$API_DIR" "$MANIFEST" "$ALLOWLIST" "$MODEL_MANIFEST" \
   "$VERSION_FILE" "$OBJECT_INFO" "$SCRIPT_DIR/ui-to-api.py" \
   "$SCRIPT_DIR/templates-version.sh" "$SRC_DIR" "$MANIFEST_GIVEN" <<'PY'
+import importlib.util
 import json
 import os
 import pathlib
@@ -61,6 +62,8 @@ import re
 import subprocess
 import sys
 import tempfile
+
+sys.dont_write_bytecode = True  # loading the converter by path must not litter __pycache__
 
 (UI_DIR, API_DIR, MANIFEST, ALLOWLIST, MODEL_MANIFEST, VERSION_FILE,
  OBJECT_INFO, CONVERTER, VERSION_SCRIPT, SRC_DIR, MANIFEST_GIVEN) = sys.argv[1:12]
@@ -259,19 +262,19 @@ if MANIFEST_GIVEN == "1" and SRC_DIR:
         # /opt/comfyui/ui-to-api.py, whose grandparent is `/opt` — the bug this replaced.
         repo_root = pathlib.Path(os.path.dirname(os.path.dirname(
             os.path.abspath(MANIFEST))))
-        rows = []
-        for raw in pathlib.Path(MANIFEST).read_text(encoding="utf-8").splitlines():
-            line = raw.rstrip("\n")
-            if not line.strip() or line.lstrip().startswith("#"):
-                continue
-            parts = line.split("\t")
-            if len(parts) == 2:
-                rows.append((parts[0], parts[1], "package"))
-            elif len(parts) >= 3:
-                rows.append((parts[0], parts[1], parts[2] or "package"))
-            else:
-                fail("manifest row is not slug<TAB>source[<TAB>kind...]: %r" % line)
-        for slug, source, kind in rows:
+        # ONE manifest parser for the curated declaration: the converter owns it, and the
+        # gate loads it by path (the file name has a hyphen, so it is not importable by name)
+        # instead of keeping a second copy that can drift (R2).
+        _spec = importlib.util.spec_from_file_location("ui_to_api", CONVERTER)
+        _converter = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_converter)
+        try:
+            rows = _converter.parse_manifest(MANIFEST)
+        except Exception as exc:
+            fail("manifest %s is unreadable: %s" % (MANIFEST, exc))
+            rows = []
+        for row in rows:
+            slug, source, kind = row["slug"], row["source"], row["kind"]
             if kind == "authored":
                 if source == "-":
                     src_path = pathlib.Path(SRC_DIR) / (slug + ".json")
