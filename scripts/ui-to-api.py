@@ -35,8 +35,10 @@ It runs in two stages, each a separate invocation:
      ``/object_info`` capture, in the class's declared order
      (``input.required`` then ``input.optional``, JSON order).  A slot is a
      widget when its declared type is a list (combo), ``COMBO``, one of
-     INT/FLOAT/STRING/BOOLEAN, or a ``COMFY_DYNAMICCOMBO_V3``; every other
-     type is link-only.  Linked inputs become ``[origin_node_id_str,
+     INT/FLOAT/STRING/BOOLEAN, a ``COMFY_DYNAMICCOMBO_V3``, or a custom widget
+     type the frontend serializes in ``widgets_values`` (measured: ``LOAD_3D``
+     on ``Save3DAdvanced``, whose empty ``viewport_state`` value otherwise
+     shifted ``width``/``height`` by one slot); every other type is link-only.  Linked inputs become ``[origin_node_id_str,
      origin_slot]``.  Documentation-only classes (MarkdownNote, Note,
      PreviewAny) are dropped from the API twin, and so are links whose origin
      is a dropped node.  PreviewAny echoes its single ``source`` input, so a
@@ -85,7 +87,7 @@ import sys
 
 DOC_ONLY_CLASSES = {"MarkdownNote", "Note", "PreviewAny"}
 SCALAR_WIDGET_TYPES = {"INT", "FLOAT", "STRING", "BOOLEAN"}
-WIDGET_TYPE_NAMES = SCALAR_WIDGET_TYPES | {"COMBO", "COMFY_DYNAMICCOMBO_V3"}
+WIDGET_TYPE_NAMES = SCALAR_WIDGET_TYPES | {"COMBO", "COMFY_DYNAMICCOMBO_V3", "LOAD_3D"}
 API_LINK_EXEMPT_CLASSES = DOC_ONLY_CLASSES
 
 
