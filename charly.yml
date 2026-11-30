@@ -668,6 +668,30 @@ comfyui:
                   echo "the release did not recover VRAM: before=${before} after=${after}" >&2
                   exit 1
                 fi
+            - run: write the check that Nodes 2.0 is the pod's default
+              write: /opt/comfyui/check-nodes-2.sh
+              mode: "0755"
+              run_as: root
+              content: |
+                #!/bin/bash
+                set -eu
+                # The pod seeds Comfy.VueNodes.Enabled=true when the key is ABSENT (a user's explicit
+                # choice wins). This asserts the SETTING IS PRESENT in the user settings file the
+                # frontend reads at start — not that it is true, so a user who turned Nodes 2.0 off
+                # does not turn this red.
+                # BASE is derived exactly as start-comfyui.sh derives it (BASE="${HOME}/ComfyUI"),
+                # so this reads the SAME file the launcher writes under its --base-directory.
+                BASE="${HOME}/ComfyUI"
+                S="${BASE}/user/default/comfy.settings.json"
+                [ -s "${S}" ] || { echo "no user settings at ${S}" >&2; exit 1; }
+                # The PIXI interpreter, never bare `python3`: the image's checks read the env the
+                # image ships, and a bare name depends on PATH resolution (opencharly/pod-comfyui#52).
+                "${HOME}/.pixi/envs/default/bin/python3" - "${S}" <<'PY'
+                import json, sys
+                d = json.load(open(sys.argv[1]))
+                assert isinstance(d, dict) and "Comfy.VueNodes.Enabled" in d, "Comfy.VueNodes.Enabled absent"
+                print("Comfy.VueNodes.Enabled =", d["Comfy.VueNodes.Enabled"])
+                PY
             - run: write the start script that seeds the state tree, ensures the model, then execs the server
               write: /opt/comfyui/start-comfyui.sh
               mode: "0755"
@@ -725,21 +749,13 @@ comfyui:
                 # take it down. It releases the loaded models after COMFYUI_IDLE_UNLOAD_SECS of an
                 # empty queue (0 disables) — see idle-unload.sh for why that matters on a shared card.
                 setsid /opt/comfyui/idle-unload.sh > /dev/null 2>&1 &
-                # Memory policy: Dynamic VRAM is ON by default (torch >= 2.8, Nvidia) and is the
-                # mechanism that makes models larger than VRAM runnable. It faults weights in per
-                # layer and evicts under pressure. Do NOT pass --lowvram/--novram/--highvram/
-                # --gpu-only/--disable-dynamic-vram (each disables it) and do NOT pass
-                # --disable-smart-memory, the legacy aggressive-offload switch. --vram-headroom is
-                # the one policy knob: VRAM kept completely free, counting other apps (declared as
-                # COMFYUI_VRAM_HEADROOM, default 1, overridable per deploy).
-                # INTERPRETER: launch under the pixi environment's own interpreter, never bare
-                # `python`. The pixi env's bin dir is on PATH, but it ships `python3` and no bare
-                # `python`, so `exec python` falls through to the distro interpreter — and
-                # ComfyUI's main.py imports app.governance, whose first line is `import yaml`,
-                # which the pixi env has (pixi.toml: pyyaml) and the distro Python does not.
-                # The result is a crash-on-import that supervisord retries three times and gives
-                # up on (opencharly/pod-comfyui#52). Refuse to start without the env interpreter
-                # rather than inherit whatever PATH resolves to.
+                # INTERPRETER: EVERY in-container python invocation below — the settings seed and
+                # the server launch — runs under the pixi environment's own interpreter, never bare
+                # `python`/`python3`. The pixi env ships `python3` and no bare `python`, so bare
+                # `python` falls through to the distro interpreter; ComfyUI's main.py imports
+                # app.governance, whose first line is `import yaml`, which the pixi env has
+                # (pixi.toml: pyyaml) and the distro Python does not (opencharly/pod-comfyui#52).
+                # Refuse to start without it rather than inherit whatever PATH resolves to.
                 COMFY_PY="${HOME}/.pixi/envs/default/bin/python3"
                 if [ ! -x "${COMFY_PY}" ]; then
                   echo "start-comfyui: no pixi interpreter at ${COMFY_PY} — the environment this" >&2
@@ -747,6 +763,38 @@ comfyui:
                   echo "start-comfyui: interpreter's python against ComfyUI's imports" >&2
                   exit 78
                 fi
+                # NODES 2.0 (the Vue node renderer) as the POD DEFAULT: the frontend reads
+                # user/default/comfy.settings.json at start. Seeded ONLY when the key is absent, so a
+                # user who turned it off keeps their choice; other settings are preserved verbatim.
+                SETTINGS="${BASE}/user/default/comfy.settings.json"
+                mkdir -p "${BASE}/user/default"
+                "${COMFY_PY}" - "${SETTINGS}" <<'PY'
+                import json, os, sys
+                p = sys.argv[1]
+                d = {}
+                if os.path.exists(p):
+                    try:
+                        with open(p) as f:
+                            d = json.load(f)
+                    except Exception:
+                        d = {}
+                if not isinstance(d, dict):
+                    d = {}
+                if "Comfy.VueNodes.Enabled" not in d:
+                    d["Comfy.VueNodes.Enabled"] = True
+                    with open(p, "w") as f:
+                        json.dump(d, f, indent=2)
+                    print("comfy.settings.json: Nodes 2.0 enabled by default (key was absent)")
+                else:
+                    print("comfy.settings.json: Nodes 2.0 left as the user set it")
+                PY
+                # Memory policy: Dynamic VRAM is ON by default (torch >= 2.8, Nvidia) and is the
+                # mechanism that makes models larger than VRAM runnable. It faults weights in per
+                # layer and evicts under pressure. Do NOT pass --lowvram/--novram/--highvram/
+                # --gpu-only/--disable-dynamic-vram (each disables it) and do NOT pass
+                # --disable-smart-memory, the legacy aggressive-offload switch. --vram-headroom is
+                # the one policy knob: VRAM kept completely free, counting other apps (declared as
+                # COMFYUI_VRAM_HEADROOM, default 1, overridable per deploy).
                 echo "start-comfyui: interpreter ${COMFY_PY} ($("${COMFY_PY}" -V 2>&1))"
                 exec "${COMFY_PY}" /opt/comfyui/main.py --listen 0.0.0.0 --port 8188 \
                   --enable-manager --base-directory "${BASE}" \
@@ -772,7 +820,7 @@ comfyui:
               # The literal versions are the in-tree witness for the pixi.toml pins (the same
               # reason as the ref check: a braced variable would make the step SKIP).
               command: |
-                python3 - <<'PY'
+                /home/user/.pixi/envs/default/bin/python3 - <<'PY'
                 from importlib.metadata import version
                 want = {
                     "comfyui-frontend-package": "1.59.6",
@@ -784,6 +832,11 @@ comfyui:
                 print("pinned ComfyUI packages OK")
                 PY
               exit_status: 0
+            - check: the pixi environment interpreter exists at the path the image checks use
+              id: comfyui-pixi-python
+              file:
+                file: /home/user/.pixi/envs/default/bin/python3
+                exists: true
             - check: the start script is present and executable
               id: comfyui-start-script
               file:
@@ -805,7 +858,7 @@ comfyui:
                 disabled, /api/manager/version answers 404, and every page shows the upgrade prompt
               id: comfyui-manager-version
               command: |
-                python - <<'PY'
+                /home/user/.pixi/envs/default/bin/python3 - <<'PY'
                 import importlib.util
                 from importlib.metadata import version
                 v = version("comfyui-manager")
@@ -835,7 +888,7 @@ comfyui:
               # On a FRESH volume the server is still fetching a 2 GB checkpoint when this runs;
               # a single-shot probe gets "connection reset by peer" (measured). The window makes
               # a cold boot a wait instead of a failure.
-              eventually: 5m
+              eventually: 10m
               retry_interval: 10s
               http:
                 http: http://127.0.0.1:${HOST_PORT:8188}/system_stats
@@ -910,6 +963,14 @@ comfyui:
               command: /opt/comfyui/check-launch-flags.sh
               exit_status: 0
 
+            - check: Nodes 2.0 (the Vue renderer) is the pod's default — the setting is present in the
+                user settings file the frontend reads at start
+              id: comfyui-nodes-2-default
+              context:
+                - runtime
+              command: /opt/comfyui/check-nodes-2.sh
+              exit_status: 0
+
             - check: the pod releases its loaded models on request, and the server's own vram_free
                 recovers — the idle-unload policy's mechanism, proven rather than assumed
               id: comfyui-idle-unload
@@ -960,15 +1021,11 @@ check-comfyui-pod:
         image: comfyui-cdi
         disposable: true
         lifecycle: dev
-        # The model cache is a HOST directory shared with the live ComfyUI deployment and the
-        # other ComfyUI beds, so the ~12 GB Z-Image set is fetched once, not once per run. The
-        # parent `comfyui` volume stays a FRESH named volume: only models are shared, while
-        # every mutable state file (custom_nodes, user, database) is still seeded from zero.
-        volume:
-            - name: comfyui-models
-              type: bind
-              host: ~/.local/share/charly/models/comfyui/models
-              path: /home/user/ComfyUI/models
+        # The candy declares the `comfyui` volume, which backs the WHOLE state tree. A deploy
+        # may bind only a volume the box DECLARES; inventing a nested `comfyui-models` name is
+        # rejected by the deploy contract (plugin-deploy-pod#116 / sdk#663). So the bed keeps a
+        # FRESH `comfyui` named volume and fetches the checkpoint and the first model-set file
+        # on first boot — which also exercises the fetch mechanism the checks assert.
         # GPU-CDI pod on the refcounted axis: the bed asserts a CUDA device below, so it must
         # claim the card through the arbiter (the older bed omitted this claim).
         requires_shared: [nvidia-gpu]
@@ -985,7 +1042,7 @@ check-comfyui-pod:
               # On a FRESH volume the server is still fetching its model when this
               # first runs (pod-comfyui's own runtime check measures the same); the window makes
               # a cold boot a wait instead of a failure.
-              eventually: 300s
+              eventually: 10m
               retry_interval: 10s
               context:
                 - runtime
@@ -996,7 +1053,7 @@ check-comfyui-pod:
                 status: 200
                 body:
                     - contains: '"comfyui_version": "0.46.1"'
-              eventually: 300s
+              eventually: 10m
               retry_interval: 10s
               context: [runtime]
             - check: the bound pod runs with the image user's HOME, so the state volume and the models bind are used
@@ -1008,9 +1065,10 @@ check-comfyui-pod:
                   set -eu
                   test "$(printenv HOME)" = /home/user
                   test -s "/home/user/ComfyUI/models/checkpoints/$COMFYUI_MODEL"
-              # This bed is a host-owned bind: the nested `comfyui-models` volume at
-              # /home/user/ComfyUI/models makes charly run the container as root under keep-id,
-              # where HOME is /root. The check is RED before the candy pins HOME and GREEN after.
+              # The candy pins HOME=/home/user so the state volume and the fetch paths are the
+              # image user's; the check is RED before the candy pins HOME and GREEN after. The bed
+              # carries no nested bind now: the deploy contract rejects an undeclared volume name,
+              # and the candy's `comfyui` volume backs the whole state tree.
             - check: ComfyUI sees a CUDA device — the runtime injected the host driver
               id: comfyui-cuda-device
               # `type` is the torch device type on each entry of `/system_stats.devices`
@@ -1024,7 +1082,7 @@ check-comfyui-pod:
                 status: 200
                 body:
                     - contains: '"type": "cuda"'
-              eventually: 300s
+              eventually: 10m
               retry_interval: 10s
               context: [runtime]
             - check: no host-side nvidia-ctk is baked into the image
@@ -1049,12 +1107,9 @@ check-cachyos-comfyui-pod:
         image: comfyui-cdi
         disposable: true
         lifecycle: dev
-        # Shared model cache, fresh state: see check-comfyui-pod.
-        volume:
-            - name: comfyui-models
-              type: bind
-              host: ~/.local/share/charly/models/comfyui/models
-              path: /home/user/ComfyUI/models
+        # Shared model cache, fresh state: see check-comfyui-pod. The bed keeps a FRESH
+        # `comfyui` named volume; an undeclared nested `comfyui-models` bind is rejected by the
+        # deploy contract (plugin-deploy-pod#116 / sdk#663).
         description: Sole proof the CachyOS GPU comfyui-cdi image-generation server composes and serves on the Arch CUDA base. Builds and deploys the comfyui-cdi pod and runs the inherited comfyui + dbus baked checks (ComfyUI HTTP UI liveness plus service/port/file/command probes) AND the shipping candy's own contract — the pinned upstream tag, the app/state split (application in the image at /opt/comfyui, every mutable byte in the volume via --base-directory), the absence of the retired ltdrdata Manager checkout, and a real generation round trip (POST /prompt, then the SAME prompt id recorded success in /history).
         requires_shared: [nvidia-gpu]
         plan:
@@ -1062,7 +1117,7 @@ check-cachyos-comfyui-pod:
               id: comfyui-pinned-version
               context: [runtime]
               timeout: 30s
-              eventually: 3m
+              eventually: 10m
               retry_interval: 2s
               http:
                 http: http://127.0.0.1:${HOST_PORT:8188}/system_stats
