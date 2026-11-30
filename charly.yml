@@ -795,7 +795,8 @@ comfyui:
                 # Refreshed in place when the shipped VERSION differs; the directory is the POD's,
                 # so a refresh never touches a user's workflows.
                 TEMPLATES=/opt/comfyui/templates
-                TVER=$(cat "${TEMPLATES}/VERSION" 2>/dev/null || echo none)
+                TVER=$(grep -v '^#' "${TEMPLATES}/VERSION" 2>/dev/null | tr -d '[:space:]')
+                TVER=${TVER:-none}
                 TMOD="${BASE}/custom_nodes/charly_templates"
                 if [ "$(cat "${TMOD}/.version" 2>/dev/null || true)" != "${TVER}" ]; then
                   rm -rf "${TMOD}"

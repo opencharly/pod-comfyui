@@ -70,7 +70,14 @@ sys.dont_write_bytecode = True  # loading the converter by path must not litter 
 
 DOC_ONLY = {"MarkdownNote", "Note", "PreviewAny"}
 DEFAULT_CHECKPOINT = "v1-5-pruned-emaonly-fp16.safetensors"
-MODEL_RE = re.compile(r"\.(safetensors|ckpt|pt|pth)$")
+
+# ONE converter load by path (the file name has a hyphen): the manifest
+# parser, the source resolver, the repo-root derivation and the model
+# predicate all come from ui-to-api.py and are never copied here (R2).
+_spec = importlib.util.spec_from_file_location("ui_to_api", CONVERTER)
+_converter = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_converter)
+MODEL_RE = _converter.MODEL_RE
 COVERED_DIRS = {"diffusion_models", "text_encoders", "vae", "checkpoints"}
 LORA_DIR = "loras"
 
@@ -122,6 +129,8 @@ def ui_model_refs(doc):
 def api_model_refs(doc):
     refs = set()
     for node in doc.values():
+        if not isinstance(node, dict):
+            continue  # generated banner
         for value in iter_strings(node.get("inputs") or {}):
             if is_model_ref(value):
                 refs.add(value)
@@ -207,6 +216,8 @@ for path in api_files:
         fail("API twin %s is not a node-id object" % path)
         continue
     for node_id, node in doc.items():
+        if str(node_id).startswith("_"):
+            continue  # generated banner, not a node
         if not isinstance(node, dict):
             fail("API twin %s node %s is not an object" % (path, node_id))
             continue
@@ -260,32 +271,18 @@ if MANIFEST_GIVEN == "1" and SRC_DIR:
         # `/opt/comfyui` in the image (the tree is copied to /opt/comfyui/templates). Derive it
         # from the MANIFEST, not from the converter's own path: the converter is copied to
         # /opt/comfyui/ui-to-api.py, whose grandparent is `/opt` — the bug this replaced.
-        repo_root = pathlib.Path(os.path.dirname(os.path.dirname(
-            os.path.abspath(MANIFEST))))
-        # ONE manifest parser for the curated declaration: the converter owns it, and the
-        # gate loads it by path (the file name has a hyphen, so it is not importable by name)
-        # instead of keeping a second copy that can drift (R2).
-        _spec = importlib.util.spec_from_file_location("ui_to_api", CONVERTER)
-        _converter = importlib.util.module_from_spec(_spec)
-        _spec.loader.exec_module(_converter)
+        repo_root = pathlib.Path(_converter.manifest_repo_root(MANIFEST))
         try:
             rows = _converter.parse_manifest(MANIFEST)
         except Exception as exc:
             fail("manifest %s is unreadable: %s" % (MANIFEST, exc))
             rows = []
         for row in rows:
-            slug, source, kind = row["slug"], row["source"], row["kind"]
-            if kind == "authored":
-                if source == "-":
-                    src_path = pathlib.Path(SRC_DIR) / (slug + ".json")
-                    if not src_path.exists():
-                        continue  # no authored source to re-flatten
-                else:
-                    src_path = pathlib.Path(source)
-                    if not src_path.is_absolute():
-                        src_path = repo_root / src_path
-            else:
-                src_path = pathlib.Path(SRC_DIR) / source
+            slug = row["slug"]
+            src_path = _converter.resolve_source(row, SRC_DIR, str(repo_root))
+            if src_path is None:
+                continue  # no authored source to re-flatten
+            src_path = pathlib.Path(src_path)
             ui_path = ui_dir / (slug + ".json")
             if not src_path.exists():
                 fail("manifest source %s does not exist" % src_path)
@@ -361,14 +358,20 @@ for subdir, name in model_rows:
 if not os.path.exists(VERSION_FILE):
     fail("version file %s is missing" % VERSION_FILE)
 else:
+    def version_hash(text):
+        lines = [ln.strip() for ln in text.splitlines()
+                 if ln.strip() and not ln.lstrip().startswith("#")]
+        return lines[-1] if lines else ""
+
     proc = subprocess.run(
         ["bash", VERSION_SCRIPT, "--ui-dir", UI_DIR, "--api-dir", API_DIR],
         capture_output=True, text=True)
     if proc.returncode != 0:
         fail("templates-version.sh failed: %s" % proc.stderr.strip())
     else:
-        expected_version = proc.stdout.strip()
-        actual_version = pathlib.Path(VERSION_FILE).read_text(encoding="utf-8").strip()
+        expected_version = version_hash(proc.stdout)
+        actual_version = version_hash(
+            pathlib.Path(VERSION_FILE).read_text(encoding="utf-8"))
         if expected_version != actual_version:
             fail("templates/VERSION is %r, expected %r"
                  % (actual_version, expected_version))

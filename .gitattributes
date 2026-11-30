@@ -1,0 +1,5 @@
+# Generated template data — excluded from the review context; each file also
+# carries a DO NOT EDIT marker so `git grep -lEi "DO[- ]NOT[- ]EDIT"` finds it.
+templates/api/** linguist-generated
+templates/object_info.json linguist-generated
+templates/VERSION linguist-generated

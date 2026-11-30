@@ -18,11 +18,26 @@ copied, under the module's own name. A generated README.md records the installed
 with its reason, so the pod's own workflow set is self-describing on disk as well as in the UI.
 """
 import argparse
+import importlib.util
 import json
 import pathlib
 import sys
 
-MODEL_SUFFIXES = (".safetensors", ".sft", ".ckpt", ".gguf", ".bin")
+# ONE model predicate, owned by the converter; this script has no second copy.
+def _converter():
+    here = pathlib.Path(__file__).resolve().parent
+    for cand in (here.parent / "scripts" / "ui-to-api.py",
+                 here.parent / "ui-to-api.py"):
+        if cand.is_file():
+            spec = importlib.util.spec_from_file_location("ui_to_api", str(cand))
+            mod = importlib.util.module_from_spec(spec)
+            sys.dont_write_bytecode = True
+            spec.loader.exec_module(mod)
+            return mod
+    sys.exit("select-templates: cannot find ui-to-api.py next to templates/")
+
+
+MODEL_SUFFIXES = _converter().MODEL_SUFFIXES
 
 
 def referenced_models(template: dict) -> set[str]:
