@@ -679,9 +679,14 @@ comfyui:
                 # choice wins). This asserts the SETTING IS PRESENT in the user settings file the
                 # frontend reads at start — not that it is true, so a user who turned Nodes 2.0 off
                 # does not turn this red.
-                S="${HOME}/ComfyUI/user/default/comfy.settings.json"
+                # BASE is derived exactly as start-comfyui.sh derives it (BASE="${HOME}/ComfyUI"),
+                # so this reads the SAME file the launcher writes under its --base-directory.
+                BASE="${HOME}/ComfyUI"
+                S="${BASE}/user/default/comfy.settings.json"
                 [ -s "${S}" ] || { echo "no user settings at ${S}" >&2; exit 1; }
-                python3 - "${S}" <<'PY'
+                # The PIXI interpreter, never bare `python3`: the image's checks read the env the
+                # image ships, and a bare name depends on PATH resolution (opencharly/pod-comfyui#52).
+                "${HOME}/.pixi/envs/default/bin/python3" - "${S}" <<'PY'
                 import json, sys
                 d = json.load(open(sys.argv[1]))
                 assert isinstance(d, dict) and "Comfy.VueNodes.Enabled" in d, "Comfy.VueNodes.Enabled absent"
@@ -744,12 +749,26 @@ comfyui:
                 # take it down. It releases the loaded models after COMFYUI_IDLE_UNLOAD_SECS of an
                 # empty queue (0 disables) — see idle-unload.sh for why that matters on a shared card.
                 setsid /opt/comfyui/idle-unload.sh > /dev/null 2>&1 &
+                # INTERPRETER: EVERY in-container python invocation below — the settings seed and
+                # the server launch — runs under the pixi environment's own interpreter, never bare
+                # `python`/`python3`. The pixi env ships `python3` and no bare `python`, so bare
+                # `python` falls through to the distro interpreter; ComfyUI's main.py imports
+                # app.governance, whose first line is `import yaml`, which the pixi env has
+                # (pixi.toml: pyyaml) and the distro Python does not (opencharly/pod-comfyui#52).
+                # Refuse to start without it rather than inherit whatever PATH resolves to.
+                COMFY_PY="${HOME}/.pixi/envs/default/bin/python3"
+                if [ ! -x "${COMFY_PY}" ]; then
+                  echo "start-comfyui: no pixi interpreter at ${COMFY_PY} — the environment this" >&2
+                  echo "start-comfyui: launch depends on is missing; refusing to run another" >&2
+                  echo "start-comfyui: interpreter's python against ComfyUI's imports" >&2
+                  exit 78
+                fi
                 # NODES 2.0 (the Vue node renderer) as the POD DEFAULT: the frontend reads
                 # user/default/comfy.settings.json at start. Seeded ONLY when the key is absent, so a
                 # user who turned it off keeps their choice; other settings are preserved verbatim.
                 SETTINGS="${BASE}/user/default/comfy.settings.json"
                 mkdir -p "${BASE}/user/default"
-                python3 - "${SETTINGS}" <<'PY'
+                "${COMFY_PY}" - "${SETTINGS}" <<'PY'
                 import json, os, sys
                 p = sys.argv[1]
                 d = {}
@@ -776,21 +795,6 @@ comfyui:
                 # --disable-smart-memory, the legacy aggressive-offload switch. --vram-headroom is
                 # the one policy knob: VRAM kept completely free, counting other apps (declared as
                 # COMFYUI_VRAM_HEADROOM, default 1, overridable per deploy).
-                # INTERPRETER: launch under the pixi environment's own interpreter, never bare
-                # `python`. The pixi env's bin dir is on PATH, but it ships `python3` and no bare
-                # `python`, so `exec python` falls through to the distro interpreter — and
-                # ComfyUI's main.py imports app.governance, whose first line is `import yaml`,
-                # which the pixi env has (pixi.toml: pyyaml) and the distro Python does not.
-                # The result is a crash-on-import that supervisord retries three times and gives
-                # up on (opencharly/pod-comfyui#52). Refuse to start without the env interpreter
-                # rather than inherit whatever PATH resolves to.
-                COMFY_PY="${HOME}/.pixi/envs/default/bin/python3"
-                if [ ! -x "${COMFY_PY}" ]; then
-                  echo "start-comfyui: no pixi interpreter at ${COMFY_PY} — the environment this" >&2
-                  echo "start-comfyui: launch depends on is missing; refusing to run another" >&2
-                  echo "start-comfyui: interpreter's python against ComfyUI's imports" >&2
-                  exit 78
-                fi
                 echo "start-comfyui: interpreter ${COMFY_PY} ($("${COMFY_PY}" -V 2>&1))"
                 exec "${COMFY_PY}" /opt/comfyui/main.py --listen 0.0.0.0 --port 8188 \
                   --enable-manager --base-directory "${BASE}" \
@@ -816,7 +820,7 @@ comfyui:
               # The literal versions are the in-tree witness for the pixi.toml pins (the same
               # reason as the ref check: a braced variable would make the step SKIP).
               command: |
-                /home/user/.pixi/envs/default/bin/python - <<'PY'
+                /home/user/.pixi/envs/default/bin/python3 - <<'PY'
                 from importlib.metadata import version
                 want = {
                     "comfyui-frontend-package": "1.59.6",
@@ -831,7 +835,7 @@ comfyui:
             - check: the pixi environment interpreter exists at the path the image checks use
               id: comfyui-pixi-python
               file:
-                file: /home/user/.pixi/envs/default/bin/python
+                file: /home/user/.pixi/envs/default/bin/python3
                 exists: true
             - check: the start script is present and executable
               id: comfyui-start-script
@@ -854,7 +858,7 @@ comfyui:
                 disabled, /api/manager/version answers 404, and every page shows the upgrade prompt
               id: comfyui-manager-version
               command: |
-                /home/user/.pixi/envs/default/bin/python - <<'PY'
+                /home/user/.pixi/envs/default/bin/python3 - <<'PY'
                 import importlib.util
                 from importlib.metadata import version
                 v = version("comfyui-manager")
