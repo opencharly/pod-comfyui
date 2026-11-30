@@ -122,6 +122,19 @@ comfyui:
         port:
             - 8188
         volume:
+            # The model store is box-wide and shared (D-VOL-1): one directory per image box, mounted
+            # by every deployment of it — the ~12 GB Z-Image set is fetched once, not once per
+            # deployment or bed. The deploy places only the backing and the host (D-VOL-2).
+            - name: comfyui-models
+              path: /home/user/ComfyUI/models
+              sharing: shared
+            # The LoRA shelf is a cross-deployment store too: the ai-toolkit pod trains into the
+            # same host directory, and either pod sees the other's LoRAs without a restart.
+            - name: shared-loras
+              path: /home/user/ComfyUI/models/loras
+              sharing: shared
+            # The application STATE stays exclusive: custom_nodes, user settings and the database
+            # are single-writer, seeded from zero per deployment.
             - name: comfyui
               path: "~/ComfyUI"
         service:
@@ -1152,6 +1165,13 @@ check-comfyui-pod:
         # rejected by the deploy contract (plugin-deploy-pod#116 / sdk#663). So the bed keeps a
         # FRESH `comfyui` named volume and fetches the checkpoint and the first model-set file
         # on first boot — which also exercises the fetch mechanism the checks assert.
+        # The model store is the candy-declared `sharing: shared` volume (D-VOL-1): the bed binds
+        # the operator's store, so the ~12 GB model set is fetched once for every deployment and
+        # bed of this box, and the listing below proves the shared realization.
+        volume:
+            - name: comfyui-models
+              type: bind
+              host: ~/.local/share/charly/models/comfyui/models
         # GPU-CDI pod on the refcounted axis: the bed asserts a CUDA device below, so it must
         # claim the card through the arbiter (the older bed omitted this claim).
         requires_shared: [nvidia-gpu]
@@ -1160,6 +1180,24 @@ check-comfyui-pod:
             runtime injects the host driver (no baked user-space), and that the API
             answers on 8188.
         plan:
+            - check: the model store is the LAYER's shared volume, mounted from the operator's one host store — a marker written into that store appears at the layer's declared container path
+              id: comfyui-models-shared
+              context:
+                - runtime
+              exit_status: 0
+              stdout:
+                - contains: COMFY-MODELS-SHARED-OK
+              command:
+                in_container: false
+                command: |
+                    set -eu
+                    host_store="$HOME/.local/share/charly/models/comfyui/models"
+                    mkdir -p "$host_store"
+                    marker=".charly-shared-probe"
+                    : > "$host_store/$marker"
+                    ${CHARLY_BIN} cmd check-comfyui-pod "test -f /home/user/ComfyUI/models/$marker"
+                    rm -f "$host_store/$marker"
+                    echo COMFY-MODELS-SHARED-OK
             - check: the ComfyUI HTTP API answers on its published port
               id: comfyui-api
               http:
