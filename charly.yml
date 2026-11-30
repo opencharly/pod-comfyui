@@ -1198,7 +1198,7 @@ check-comfyui-pod:
                     ${CHARLY_BIN} cmd check-comfyui-pod "test -f /home/user/ComfyUI/models/$marker"
                     rm -f "$host_store/$marker"
                     echo COMFY-MODELS-SHARED-OK
-            - check: "the image's label carries the sharing contract — `charly box inspect` reports sharing: shared for both `comfyui-models` and `shared-loras` (a pre-change image carries neither, so this FAILS without the change)"
+            - check: "the box's RESOLVED volume contract carries the sharing — `charly box inspect` reports both `comfyui-models` and `shared-loras` with sharing: shared, which is the declaration that writes the image's `ai.opencharly.volume` label (drop either `sharing: shared` and this FAILS)"
               id: comfyui-stores-shared
               context:
                 - runtime
