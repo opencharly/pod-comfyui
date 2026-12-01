@@ -139,10 +139,11 @@ with no manifest row, and `comfyui-workflow-provides-match` decodes each `*_WORK
 env_provide value and byte-compares it to the committed `workflows/*.api.json` file so the
 transport copy cannot drift.
 
-The shared XDG model store is a deploy overlay, not a candy field: a candy may not pin a host
-path. Bind `$XDG_DATA_HOME/charly/models/comfyui/models` at `/home/user/ComfyUI/models` and
-keep per-deploy state under `$XDG_DATA_HOME/charly/volumes/<deploy>/comfyui` (the merged
-distro-cachyos#219 pattern).
+The model store is the LAYER's `sharing: shared` volume `comfyui-models` (D-VOL-1): one store per
+image box, mounted by every deployment of it, realized `charly-shared-comfyui-cdi-comfyui-models`.
+The deploy places it with `type: bind` and `host: $XDG_DATA_HOME/charly/models/comfyui/models` —
+never a `path:` (the container path `/home/user/ComfyUI/models` is the layer's). Per-deploy state
+is the exclusive `comfyui` volume under `$XDG_DATA_HOME/charly/volumes/<deploy>/comfyui`.
 
 API workflows shipped for Open WebUI (`workflows/*.api.json`):
 - `qwen-image-2.1-turbo-t2i.api.json` — Qwen-Image-2.1 Turbo int8, `ManualSigmas` 8-step
@@ -184,19 +185,26 @@ sides, so there is no copy step:
 | `ai-toolkit` | host dir → `/workspace/shared-loras` |
 | `comfyui` | the same host dir → `~/ComfyUI/models/loras` |
 
-Declare it on the deploy (a candy can never pin a host path):
+The layer declares the shelf (`shared-loras` at `/home/user/ComfyUI/models/loras`, `sharing:
+shared`); the deploy only places the host directory:
 
 ```yaml
 volume:
     - name: shared-loras
       type: bind
       host: /home/<user>/charly-shared/zimage-loras
-      path: /home/user/ComfyUI/models/loras
 ```
 
 Because it replaces the `loras` directory inside the `comfyui` volume, treat it as the pod's LoRA
 shelf: anything you drop there shows up in ComfyUI's LoraLoader, and anything trained in the
 toolkit pod appears without a restart.
+
+With NO `shared-loras` placement, the shelf realizes as the box-wide named volume
+`charly-shared-comfyui-cdi-shared-loras` — one shelf per image box, mounted by every comfyui
+deployment. That named volume is mounted OVER the `loras` subdirectory of the model store, so the
+two pods meet on ONE host directory only when BOTH bind the same path (the yaml above); a named
+shelf and the toolkit's host bind are distinct stores. Both shapes are correct; pick per operator
+(the bed proves the realized name from the running deployment's own `podman inspect` mounts — `charly volume list` reports the engine's whole shared pool and cannot falsify one deployment's mount — and the resolved contract per volume with `charly box inspect`; `check-comfyui-bindless-pod` proves the model store's box-wide mount with nothing bound).
 
 ## Curated templates (the Templates dialog)
 
