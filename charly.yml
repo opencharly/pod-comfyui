@@ -1383,3 +1383,60 @@ check-cachyos-comfyui-pod:
                   done
                   echo "prompt $pid did not reach success in /history" >&2
                   exit 1
+
+# check-comfyui-bindless-pod — the USER law's live witness: a pod with NO bind mount keeps the
+# invoking user, so its NAMED-volume writes land as the local uid, never a subuid.
+#
+# The keep-id mapping was gated on bind mounts in the sdk renderers (and on the plugin's
+# podUserNSFor), so a bind-less pod took the engine's default userns and wrote its volumes as
+# 100999 — data owned by no account the operator uses (opencharly/plugin-deploy-pod#123). This bed
+# is the disposable target for the fix: it places NOTHING (every volume is a named default), starts
+# the pod, and asserts (a) the emitted unit carries UserNS=keep-id and (b) a file written into the
+# deploy-scoped state volume is owned by the INVOKING uid on the host.
+check-comfyui-bindless-pod:
+    pod:
+        image: comfyui-cdi
+        disposable: true
+        lifecycle: dev
+        requires_shared: [nvidia-gpu]
+        description: >-
+            The disposable witness for the user law: a bind-less comfyui-cdi pod emits
+            UserNS=keep-id and its named-volume write lands with the INVOKING uid (never a subuid).
+        plan:
+            - check: the emitted unit maps the invoking user even with NO bind mounts — UserNS=keep-id is present
+              id: bindless-keepid-emitted
+              context:
+                - runtime
+              exit_status: 0
+              stdout:
+                - contains: BINDLESS-KEEPID-OK
+              command:
+                in_container: false
+                command: |
+                    set -eu
+                    unit="$HOME/.config/containers/systemd/charly-check-comfyui-bindless-pod.container"
+                    grep -q '^UserNS=keep-id:uid=' "$unit" || { echo "no keep-id in the bind-less unit" >&2; exit 1; }
+                    echo BINDLESS-KEEPID-OK
+            - check: a write into the deploy's NAMED state volume is owned by the INVOKING uid on the host — no subuid data
+              id: bindless-data-is-the-local-user
+              context:
+                - runtime
+              exit_status: 0
+              stdout:
+                - contains: BINDLESS-OWNER-OK
+              command:
+                in_container: false
+                command: |
+                    set -eu
+                    ${CHARLY_BIN} cmd check-comfyui-bindless-pod "echo probe > /home/user/ComfyUI/.owner-probe"
+                    # In-container owner: the image user. Host owner: read in podman's ROOT userns,
+                    # where 0 IS the invoking host user — the volume store's parent is 0700 and the
+                    # host user cannot traverse it directly. 0 here means host uid 1000; a subuid
+                    # means the engine's default userns wrote the data.
+                    inside=$(${CHARLY_BIN} cmd check-comfyui-bindless-pod "stat -c %u /home/user/ComfyUI/.owner-probe" | tail -1)
+                    [ "$inside" = "1000" ] || { echo "in-container owner=$inside, want the image user 1000" >&2; exit 1; }
+                    vol="$HOME/.local/share/containers/storage/volumes/charly-check-comfyui-bindless-pod-comfyui/_data"
+                    host=$(podman unshare stat -c %u "$vol/.owner-probe")
+                    [ "$host" = "0" ] || { echo "root-userns owner=$host (0 = the invoking host user; anything else is a subuid)" >&2; exit 1; }
+                    echo "in-container=1000 rootuserns=0 (host user)" >&2
+                    echo BINDLESS-OWNER-OK
