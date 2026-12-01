@@ -204,7 +204,7 @@ With NO `shared-loras` placement, the shelf realizes as the box-wide named volum
 deployment. That named volume is mounted OVER the `loras` subdirectory of the model store, so the
 two pods meet on ONE host directory only when BOTH bind the same path (the yaml above); a named
 shelf and the toolkit's host bind are distinct stores. Both shapes are correct; pick per operator
-(the bed proves the realized name with `charly volume list check-comfyui-pod`).
+(the bed proves the realized name from the running deployment's own `podman inspect` mounts — `charly volume list` reports the engine's whole shared pool and cannot falsify one deployment's mount — and the resolved contract per volume with `charly box inspect`; `check-comfyui-bindless-pod` proves the model store's box-wide mount with nothing bound).
 
 ## Curated templates (the Templates dialog)
 
