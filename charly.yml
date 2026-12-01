@@ -1210,17 +1210,25 @@ check-comfyui-pod:
               command:
                 in_container: false
                 command: ${CHARLY_BIN} box inspect comfyui-cdi
-            - check: the shared LoRA shelf is realized as ONE box-wide named volume — `charly volume list` reports `charly-shared-comfyui-cdi-shared-loras` with the (shared) marker, not the per-deploy `charly-check-comfyui-pod-shared-loras`
+            - check: the shared LoRA shelf is MOUNTED from its box-wide named volume — the running deployment's mounts carry charly-shared-comfyui-cdi-shared-loras=/home/user/ComfyUI/models/loras, so without the declaration the mount carries the per-deploy name and this FAILS
               id: comfyui-shared-loras
               context:
                 - runtime
               exit_status: 0
               stdout:
-                - contains: charly-shared-comfyui-cdi-shared-loras
-                - contains: (shared)
+                - contains: charly-shared-comfyui-cdi-shared-loras=/home/user/ComfyUI/models/loras
+                - contains: COMFY-SHELF-MOUNTED-OK
               command:
                 in_container: false
-                command: ${CHARLY_BIN} volume list check-comfyui-pod
+                # A read-only probe of the running deployment's own mounts: `volume list` reports
+                # every box-shared volume PRESENT in the engine, so a stale one keeps it green even
+                # when the declaration is gone (measured on pod-ai-toolkit's identical check).
+                command: |
+                    set -eu
+                    mounts=$(podman inspect charly-check-comfyui-pod --format '{{range .Mounts}}{{.Name}}={{.Destination}}{{"\n"}}{{end}}')
+                    echo "$mounts"
+                    echo "$mounts" | grep -q '^charly-shared-comfyui-cdi-shared-loras=/home/user/ComfyUI/models/loras$'
+                    echo COMFY-SHELF-MOUNTED-OK
             - check: the ComfyUI HTTP API answers on its published port
               id: comfyui-api
               http:
