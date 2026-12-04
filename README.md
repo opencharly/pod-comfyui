@@ -68,7 +68,7 @@ charly start my-comfyui-pod
 
 - `charly.yml` — the `comfyui` candy entity plus its `skill:` entity.
 - `pixi.toml` / `pixi.lock` — the Python environment for the server.
-- `.github/workflows/tag-on-merge.yml` — CalVer tag + `CHANGELOG/` on merge.
+- `.github/workflows/tag-on-merge.yml` — the CalVer tag at every merge commit.
 - `README.md` — this user overview.
 
 ## Related
