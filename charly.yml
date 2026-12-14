@@ -7,25 +7,12 @@
 #  as a NAMESPACED import at the project root (a namespace mounted by a discovered
 #  document does not resolve a box's own `base:`), and the pixi/aur builder
 #  vocabulary (a builder map does not cross a namespace boundary).
-defaults:
-    platform:
-        - linux/amd64
-    tag: auto
-    registry: ghcr.io/opencharly
-    build:
-        - pac
-    builder:
-        aur: arch.arch-builder
-        cargo: arch.arch-builder
-        npm: arch.arch-builder
-        pixi: arch.arch-builder
-    merge:
-        auto: false
-        max_mb: 128
+default:
+    image_registry: ghcr.io/opencharly
 import:
-    - cachyos: '@github.com/opencharly/distro-cachyos:v2026.331.0132'
-    - arch: '@github.com/opencharly/distro-arch:v2026.330.1808'
-    - podcdi: '@github.com/opencharly/pod-cdi:v2026.329.2115'
+    - cachyos: '@github.com/opencharly/distro-cachyos:v2026.343.1134'
+    - arch: '@github.com/opencharly/distro-arch:v2026.345.2235'
+    - podcdi: '@github.com/opencharly/pod-cdi:v2026.343.1106'
 discover:
     - path: box
       recursive: true
@@ -60,7 +47,12 @@ comfyui:
         # layer's `nvidia-ctk` assertions as failures on a pod that must never have
         # `nvidia-ctk` at all (opencharly/pod-comfyui#24). The substrate belongs to the box.
         require:
-            - '@github.com/opencharly/layer-supervisord:v2026.314.0710'
+            - '@github.com/opencharly/layer-supervisord:v2026.338.0850'
+        need:
+            # ComfyUI runs on an NVIDIA GPU (its torch wheels carry their own CUDA runtime), and
+            # the grant gives a deployment only what its stack needs (D-HW-1).
+            gpu:
+                nvidia: {}
         env:
             # A host-owned bind makes charly run the container as root under its keep-id
             # mapping, where the runtime HOME is /root — while the state volume and the
@@ -119,24 +111,19 @@ comfyui:
                 package:
                     - aria2
                     - git-lfs
-        port:
-            - 8188
-        volume:
-            # The model store is box-wide and shared (D-VOL-1): one directory per image box, mounted
-            # by every deployment of it — the ~12 GB Z-Image set is fetched once, not once per
-            # deployment or bed. The deploy places only the backing and the host (D-VOL-2).
-            - name: comfyui-models
-              path: /home/user/ComfyUI/models
-              sharing: shared
-            # The LoRA shelf is a cross-deployment store too: the ai-toolkit pod trains into the
-            # same host directory, and either pod sees the other's LoRAs without a restart.
-            - name: shared-loras
-              path: /home/user/ComfyUI/models/loras
-              sharing: shared
+        provide:
+            endpoint:
+                port-8188: {port: 8188}
+        mount:
+            # The model store is the named store `comfyui-models` (`default:`, below): every deployment
+            # of every box naming it mounts it, so what one of them downloaded is there for all.
+            comfyui-models: {path: /home/user/ComfyUI/models, lease: shared}
+            # The LoRA shelf is a cross-deployment store too: when the ai-toolkit pod mounts the same
+            # host directory, either pod sees the other's LoRAs without a restart.
+            shared-loras: {path: /home/user/ComfyUI/models/loras, lease: shared}
             # The application STATE stays exclusive: custom_nodes, user settings and the database
             # are single-writer, seeded from zero per deployment.
-            - name: comfyui
-              path: "~/ComfyUI"
+            comfyui: {path: ~/ComfyUI}
         service:
             - name: comfyui
               exec: /opt/comfyui/start-comfyui.sh
@@ -1120,6 +1107,10 @@ comfyui:
               # the baked script: an assert-only step carries no shell variables at all (measured).
               command: /opt/comfyui/check-idle-unload.sh
               exit_status: 0
+        default:
+            mount:
+                comfyui-models: {name: comfyui-models}
+                shared-loras: {name: shared-loras}
 
 
 comfyui-skill:
@@ -1160,19 +1151,9 @@ check-comfyui-pod:
         image: comfyui-cdi
         disposable: true
         lifecycle: dev
-        # The candy declares the `comfyui` volume, which backs the WHOLE state tree. A deploy
-        # may bind only a volume the box DECLARES; inventing a nested `comfyui-models` name is
-        # rejected by the deploy contract (plugin-deploy-pod#116 / sdk#663). So the bed keeps a
-        # FRESH `comfyui` named volume and fetches the checkpoint and the first model-set file
-        # on first boot — which also exercises the fetch mechanism the checks assert.
-        # The model store is the candy-declared `sharing: shared` volume (D-VOL-1): the bed binds
-        # the operator's store, so the ~12 GB model set is fetched once for every deployment and
-        # bed of this box. The per-volume contract assertion below proves the DECLARATION, and
-        # check-comfyui-bindless-pod proves the realized box-wide mount with nothing bound.
-        volume:
-            - name: comfyui-models
-              type: bind
-              host: ~/.local/share/charly/models/comfyui/models
+        # The bed places nothing: the candy's `default:` mounts the named stores `comfyui-models` and
+        # `shared-loras`, which every deployment of the box shares, and the `comfyui` state tree is the
+        # deployment's own.
         # GPU-CDI pod on the refcounted axis: the bed asserts a CUDA device below, so it must
         # claim the card through the arbiter (the older bed omitted this claim).
         requires_shared: [nvidia-gpu]
@@ -1181,7 +1162,7 @@ check-comfyui-pod:
             runtime injects the host driver (no baked user-space), and that the API
             answers on 8188.
         plan:
-            - check: the model store is the LAYER's shared volume, mounted from the operator's one host store — a marker written into that store appears at the layer's declared container path
+            - check: the model store is the named store comfyui-models — a marker written into it appears at the declared container path
               id: comfyui-models-shared
               context:
                 - runtime
@@ -1192,57 +1173,47 @@ check-comfyui-pod:
                 in_container: false
                 command: |
                     set -eu
-                    host_store="$HOME/.local/share/charly/models/comfyui/models"
-                    mkdir -p "$host_store"
+                    data="$CHARLY_DATA_HOME"
+                    [ -n "$data" ] || data="$HOME/.local/share/charly"
+                    host_store="$data/volume/comfyui-models"
+                    test -d "$host_store"
                     marker=".charly-shared-probe"
                     : > "$host_store/$marker"
                     ${CHARLY_BIN} cmd check-comfyui-pod "test -f /home/user/ComfyUI/models/$marker"
                     rm -f "$host_store/$marker"
                     echo COMFY-MODELS-SHARED-OK
-            - check: "the box's RESOLVED volume contract carries the sharing PER VOLUME — `charly box inspect` reports `comfyui-models` AND `shared-loras`, each with sharing: shared, which is the declaration that writes the image's `ai.opencharly.volume` label (drop EITHER `sharing: shared` line and this FAILS: the assertion names each volume's own sharing, not one occurrence anywhere in the document)"
-              id: comfyui-stores-shared
-              context:
-                - runtime
-              exit_status: 0
-              stdout:
-                - contains: COMFY-STORES-SHARED-OK
-              command:
-                in_container: false
-                command: |
-                    set -eu
-                    ${CHARLY_BIN} box inspect comfyui-cdi | python3 -c '
-                    import json,sys
-                    d=json.load(sys.stdin)
-                    by={v["volume_name"]:v for v in d.get("volumes",[])}
-                    want={"charly-comfyui-cdi-comfyui-models":"shared","charly-comfyui-cdi-shared-loras":"shared"}
-                    bad=[]
-                    for k,s in want.items():
-                        v=by.get(k) or {}
-                        if v.get("sharing")!=s: bad.append(k+": sharing="+str(v.get("sharing")))
-                    if bad:
-                        print("\n".join(bad),file=sys.stderr)
-                        sys.exit(1)
-                    print("COMFY-STORES-SHARED-OK")
-                    '
-            - check: the shared LoRA shelf is MOUNTED from its box-wide named volume — the running deployment's mounts carry charly-shared-comfyui-cdi-shared-loras=/home/user/ComfyUI/models/loras, so without the declaration the mount carries the per-deploy name and this FAILS
+            - check: the shared LoRA shelf is mounted from the named store shared-loras
               id: comfyui-shared-loras
               context:
                 - runtime
               exit_status: 0
               stdout:
-                - contains: charly-shared-comfyui-cdi-shared-loras=/home/user/ComfyUI/models/loras
                 - contains: COMFY-SHELF-MOUNTED-OK
               command:
                 in_container: false
-                # A read-only probe of the running deployment's own mounts: `volume list` reports
-                # every box-shared volume PRESENT in the engine, so a stale one keeps it green even
-                # when the declaration is gone (measured on pod-ai-toolkit's identical check).
                 command: |
                     set -eu
-                    mounts=$(podman inspect charly-check-comfyui-pod --format '{{range .Mounts}}{{.Name}}={{.Destination}}{{"\n"}}{{end}}')
+                    mounts=$(podman inspect charly-check-comfyui-pod --format '{{range .Mounts}}{{.Source}}={{.Destination}}{{"\n"}}{{end}}')
                     echo "$mounts"
-                    echo "$mounts" | grep -q '^charly-shared-comfyui-cdi-shared-loras=/home/user/ComfyUI/models/loras$'
+                    echo "$mounts" | grep -q '/volume/shared-loras=/home/user/ComfyUI/models/loras$'
                     echo COMFY-SHELF-MOUNTED-OK
+            - check: a second deployment takes both shared stores while this one holds them
+              id: comfyui-second-writer
+              context:
+                - runtime
+              exit_status: 0
+              stdout:
+                - contains: COMFY-SECOND-WRITER-OK
+              command:
+                in_container: false
+                # `charly config` takes the writer lease of every mount, and refuses a second writer
+                # of a store whose lease is `exclusive`.
+                command: |
+                    set -eu
+                    trap '${CHARLY_BIN} deploy del comfyui-lease-peer >/dev/null' EXIT
+                    ${CHARLY_BIN} deploy add comfyui-lease-peer comfyui-cdi >&2
+                    ${CHARLY_BIN} config comfyui-lease-peer >&2
+                    echo COMFY-SECOND-WRITER-OK
             - check: the ComfyUI HTTP API answers on its published port
               id: comfyui-api
               http:
@@ -1265,7 +1236,7 @@ check-comfyui-pod:
               eventually: 10m
               retry_interval: 10s
               context: [runtime]
-            - check: the bound pod runs with the image user's HOME, so the state volume and the models bind are used
+            - check: the pod runs with the image user's HOME, so the state tree and the model store are used
               id: comfyui-home-pinned
               context: [runtime]
               exit_status: 0
@@ -1274,10 +1245,8 @@ check-comfyui-pod:
                   set -eu
                   test "$(printenv HOME)" = /home/user
                   test -s "/home/user/ComfyUI/models/checkpoints/$COMFYUI_MODEL"
-              # The candy pins HOME=/home/user so the state volume and the fetch paths are the
-              # image user's; the check is RED before the candy pins HOME and GREEN after. The bed
-              # carries no nested bind now: the deploy contract rejects an undeclared volume name,
-              # and the candy's `comfyui` volume backs the whole state tree.
+              # The candy pins HOME=/home/user, so the state tree and the fetch paths are the image
+              # user's.
             - check: ComfyUI sees a CUDA device — the runtime injected the host driver
               id: comfyui-cuda-device
               # `type` is the torch device type on each entry of `/system_stats.devices`
@@ -1308,6 +1277,8 @@ check-comfyui-pod:
                 command: |
                   ! command -v nvidia-ctk
                 in_container: true
+        publish:
+            default: {}
 
 # Disposable R10 bed for the comfyui-cdi image: the real generation round-trip and the
 # shipping candy's own contract (pinned tag, app/state split, no Manager checkout).
@@ -1316,9 +1287,7 @@ check-cachyos-comfyui-pod:
         image: comfyui-cdi
         disposable: true
         lifecycle: dev
-        # Shared model cache, fresh state: see check-comfyui-pod. The bed keeps a FRESH
-        # `comfyui` named volume; an undeclared nested `comfyui-models` bind is rejected by the
-        # deploy contract (plugin-deploy-pod#116 / sdk#663).
+        # Shared model store, own state: see check-comfyui-pod.
         description: Sole proof the CachyOS GPU comfyui-cdi image-generation server composes and serves on the Arch CUDA base. Builds and deploys the comfyui-cdi pod and runs the inherited comfyui + dbus baked checks (ComfyUI HTTP UI liveness plus service/port/file/command probes) AND the shipping candy's own contract — the pinned upstream tag, the app/state split (application in the image at /opt/comfyui, every mutable byte in the volume via --base-directory), the absence of the retired ltdrdata Manager checkout, and a real generation round trip (POST /prompt, then the SAME prompt id recorded success in /history).
         requires_shared: [nvidia-gpu]
         plan:
@@ -1397,16 +1366,14 @@ check-cachyos-comfyui-pod:
                   done
                   echo "prompt $pid did not reach success in /history" >&2
                   exit 1
+        publish:
+            default: {}
 
-# check-comfyui-bindless-pod — the USER law's live witness: a pod with NO bind mount keeps the
-# invoking user, so its NAMED-volume writes land as the local uid, never a subuid.
-#
-# The keep-id mapping was gated on bind mounts in the sdk renderers (and on the plugin's
-# podUserNSFor), so a bind-less pod took the engine's default userns and wrote its volumes as
-# 100999 — data owned by no account the operator uses (opencharly/plugin-deploy-pod#123). This bed
-# is the disposable target for the fix: it places NOTHING (every volume is a named default), starts
-# the pod, and asserts (a) the emitted unit carries UserNS=keep-id and (b) a file written into the
-# deploy-scoped state volume is owned by the INVOKING uid on the host.
+# check-comfyui-bindless-pod — the USER law's live witness: a pod that places nothing of its own
+# keeps the invoking user, so what it writes lands as the local uid, never a subuid. It starts the
+# pod with only the candy's `default:` mounts and asserts (a) the emitted unit carries
+# UserNS=keep-id and (b) a file written into the deployment's own state directory is owned by the
+# invoking uid on the host.
 check-comfyui-bindless-pod:
     pod:
         image: comfyui-cdi
@@ -1416,8 +1383,8 @@ check-comfyui-bindless-pod:
         description: >-
             The disposable witness for the user law AND for the model store's shared
             realization with nothing bound: a bind-less comfyui-cdi pod emits UserNS=keep-id,
-            mounts charly-shared-comfyui-cdi-comfyui-models at the layer's declared path, and
-            its named-volume write lands with the INVOKING uid (never a subuid).
+            mounts the named store comfyui-models at the declared path, and a write into its state
+            tree lands with the INVOKING uid (never a subuid).
         plan:
             - check: the emitted unit maps the invoking user even with NO bind mounts — UserNS=keep-id is present
               id: bindless-keepid-emitted
@@ -1445,18 +1412,18 @@ check-comfyui-bindless-pod:
                 command: |
                     set -eu
                     ${CHARLY_BIN} cmd check-comfyui-bindless-pod "echo probe > /home/user/ComfyUI/.owner-probe"
-                    # In-container owner: the image user. Host owner: read in podman's ROOT userns,
-                    # where 0 IS the invoking host user — the volume store's parent is 0700 and the
-                    # host user cannot traverse it directly. 0 here means host uid 1000; a subuid
+                    # In-container owner: the image user. Host owner: the invoking user; a subuid
                     # means the engine's default userns wrote the data.
                     inside=$(${CHARLY_BIN} cmd check-comfyui-bindless-pod "stat -c %u /home/user/ComfyUI/.owner-probe" | tail -1)
                     [ "$inside" = "1000" ] || { echo "in-container owner=$inside, want the image user 1000" >&2; exit 1; }
-                    vol="$HOME/.local/share/containers/storage/volumes/charly-check-comfyui-bindless-pod-comfyui/_data"
-                    host=$(podman unshare stat -c %u "$vol/.owner-probe")
-                    [ "$host" = "0" ] || { echo "root-userns owner=$host (0 = the invoking host user; anything else is a subuid)" >&2; exit 1; }
-                    echo "in-container=1000 rootuserns=0 (host user)" >&2
+                    data="$CHARLY_DATA_HOME"
+                    [ -n "$data" ] || data="$HOME/.local/share/charly"
+                    vol="$data/volume/check-comfyui-bindless-pod--comfyui"
+                    host=$(stat -c %u "$vol/.owner-probe")
+                    [ "$host" = "$(id -u)" ] || { echo "host owner=$host, want the invoking user $(id -u); anything else is a subuid" >&2; exit 1; }
+                    echo "in-container=1000 host=$host (the invoking user)" >&2
                     echo BINDLESS-OWNER-OK
-            - check: "the model store is MOUNTED from its box-wide named volume even with NO bind — the mount carries charly-shared-comfyui-cdi-comfyui-models=/home/user/ComfyUI/models, so dropping ONLY the model store's `sharing: shared` fails here"
+            - check: the model store is mounted from the named store comfyui-models with no placement of the bed's own
               id: bindless-models-shared-realized
               context:
                 - runtime
@@ -1467,7 +1434,9 @@ check-comfyui-bindless-pod:
                 in_container: false
                 command: |
                     set -eu
-                    mounts=$(podman inspect charly-check-comfyui-bindless-pod --format '{{range .Mounts}}{{.Name}}={{.Destination}}{{"\n"}}{{end}}')
+                    mounts=$(podman inspect charly-check-comfyui-bindless-pod --format '{{range .Mounts}}{{.Source}}={{.Destination}}{{"\n"}}{{end}}')
                     echo "$mounts"
-                    echo "$mounts" | grep -q '^charly-shared-comfyui-cdi-comfyui-models=/home/user/ComfyUI/models$'
+                    echo "$mounts" | grep -q '/volume/comfyui-models=/home/user/ComfyUI/models$'
                     echo BINDLESS-MODELS-SHARED-OK
+        publish:
+            default: {}
