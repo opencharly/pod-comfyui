@@ -1197,6 +1197,23 @@ check-comfyui-pod:
                     echo "$mounts"
                     echo "$mounts" | grep -q '/volume/shared-loras=/home/user/ComfyUI/models/loras$'
                     echo COMFY-SHELF-MOUNTED-OK
+            - check: a second deployment takes both shared stores while this one holds them
+              id: comfyui-second-writer
+              context:
+                - runtime
+              exit_status: 0
+              stdout:
+                - contains: COMFY-SECOND-WRITER-OK
+              command:
+                in_container: false
+                # `charly config` takes the writer lease of every mount, and refuses a second writer
+                # of a store whose lease is `exclusive`.
+                command: |
+                    set -eu
+                    trap '${CHARLY_BIN} deploy del comfyui-lease-peer >/dev/null' EXIT
+                    ${CHARLY_BIN} deploy add comfyui-lease-peer comfyui-cdi >&2
+                    ${CHARLY_BIN} config comfyui-lease-peer >&2
+                    echo COMFY-SECOND-WRITER-OK
             - check: the ComfyUI HTTP API answers on its published port
               id: comfyui-api
               http:
