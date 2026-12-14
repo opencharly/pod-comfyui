@@ -116,10 +116,10 @@ comfyui:
                 port-8188: {port: 8188}
         mount:
             # The model store is the named store `comfyui-models` (`default:`, below): every deployment
-            # of every box naming it mounts it, so the ~12 GB Z-Image set is fetched once.
+            # of every box naming it mounts it, so what one of them downloaded is there for all.
             comfyui-models: {path: /home/user/ComfyUI/models, lease: shared}
-            # The LoRA shelf is a cross-deployment store too: the ai-toolkit pod trains into the
-            # same host directory, and either pod sees the other's LoRAs without a restart.
+            # The LoRA shelf is a cross-deployment store too: when the ai-toolkit pod mounts the same
+            # host directory, either pod sees the other's LoRAs without a restart.
             shared-loras: {path: /home/user/ComfyUI/models/loras, lease: shared}
             # The application STATE stays exclusive: custom_nodes, user settings and the database
             # are single-writer, seeded from zero per deployment.

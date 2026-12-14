@@ -139,9 +139,9 @@ with no manifest row, and `comfyui-workflow-provides-match` decodes each `*_WORK
 env_provide value and byte-compares it to the committed `workflows/*.api.json` file so the
 transport copy cannot drift.
 
-The model store is the candy's mount point `models` (`lease: shared`), which its `default:` gives
+The model store is the candy's mount point `comfyui-models` (`lease: shared`), which its `default:` gives
 the named store `comfyui-models`: every deployment of every box naming it mounts
-`$CHARLY_DATA_HOME/volume/comfyui-models`, so a model is fetched once. Each deployment's ComfyUI
+`$CHARLY_DATA_HOME/volume/comfyui-models`, so a model one of them downloaded is there for all. Each deployment's ComfyUI
 state is its own, `$CHARLY_DATA_HOME/volume/<deployment>--comfyui`.
 
 API workflows shipped for Open WebUI (`workflows/*.api.json`):
@@ -187,9 +187,9 @@ sides, so there is no copy step:
 The candy declares the shelf as the mount point `shared-loras` (`lease: shared`), which its
 `default:` gives the named store `shared-loras`, so every comfyui deployment and every other box
 naming that store meet in `$CHARLY_DATA_HOME/volume/shared-loras`. The store is mounted OVER the
-`loras` directory of the model store: anything you drop there shows up in ComfyUI's LoraLoader, and
-anything trained in the toolkit pod appears without a restart. To keep the LoRAs in a directory of
-your own, place the mount at deploy time:
+`loras` directory of the model store: anything you drop there shows up in ComfyUI's LoraLoader. A
+LoRA trained in the toolkit pod appears without a restart when both pods mount the same directory.
+To keep the LoRAs in a directory of your own, place the mount at deploy time, on each pod:
 
 ```bash
 charly config comfyui --bind shared-loras=/path/to/loras
