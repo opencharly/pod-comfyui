@@ -1,12 +1,12 @@
 {
   "1008": {
-    "class_type": "TextGenerate",
+    "class_type": "TextGenerateV2",
     "inputs": {
       "clip": [
         "985",
         0
       ],
-      "image": [
+      "images.image1": [
         "993",
         0
       ],
