@@ -19,7 +19,7 @@ GPU-accelerated ComfyUI image generation server with node-based workflow UI.
 | Base | `podcdi.pod-cdi` (pod) / a GPU VM image (VM) |
 | Candies | agent-forwarding, comfyui, dbus, charly |
 | Platforms | linux/amd64 |
-| Ports | 8188 |
+| Ports | 8188, 8189, 8190 |
 | Registry | ghcr.io/opencharly |
 
 ## Full Candy Stack
@@ -38,7 +38,9 @@ whatever substrate the box picked.
 
 | Port | Service | Protocol |
 |------|---------|----------|
-| 8188 | ComfyUI web UI | HTTP |
+| 8188 | ComfyUI web UI and its API, assets included (`--enable-assets`) | HTTP |
+| 8189 | Comfy API v2 (`comfy-api-proxy`) | HTTP, `/api/v2/` |
+| 8190 | MCP server (`comfy-mcp` behind `mcp-proxy`) | Streamable HTTP, `/mcp` |
 
 ## Quick Start
 
@@ -72,9 +74,21 @@ After `charly start`:
 - `charly service status comfyui` — all services RUNNING
 - `curl -s -o /dev/null -w '%{http_code}' http://localhost:8188` — ComfyUI HTTP returns 200
 
-## Dynamic VRAM (the 0.46.1 default)
+## The API v2 and the MCP server
 
-ComfyUI 0.46.1 runs **Dynamic VRAM** (`comfy_aimdo`) by default on Nvidia with torch >= 2.8.
+Each runs as its own service against the ComfyUI of the same pod (the MCP bridge from a `pixi`
+environment of its own, because it needs an older `mcp` library than the server). Neither asks for a token or a Comfy account: publish them on a loopback address only, which
+is the default. Other containers on the pod network reach the API v2 without authentication.
+
+Point an MCP client at `http://127.0.0.1:<published 8190>/mcp`. The bridge accepts requests whose
+`Host` names a loopback address, so it serves clients on the host, not other pods. The API v2
+accepts input uploads; it places no model files (it is started without `--comfyui-base-dir`).
+The ComfyUI agent is not installed: it needs a Comfy account and paid credits and runs through
+Comfy's online service.
+
+## Dynamic VRAM (the default)
+
+ComfyUI runs **Dynamic VRAM** (`comfy_aimdo`) by default on Nvidia with torch >= 2.8.
 It faults model weights in per layer and evicts under pressure, so a model larger than the
 card (Qwen-Image-Edit-2511 int8 is ~19 GiB on a 16 GiB RTX 4080 SUPER) runs without OOM.
 Do **not** pass `--lowvram`, `--novram`, `--highvram`, `--gpu-only` or
@@ -113,7 +127,7 @@ workloads can use. The policy is logged to `<state>/idle-unload.log`.
 ## ComfyUI-Manager
 
 The launcher passes `--enable-manager`, and `pixi.toml` pins the `comfyui-manager` **package**
-(`==4.4.2`) — the legacy `custom_nodes/ComfyUI-Manager` clone is deliberately absent
+(`==4.6`) — the legacy `custom_nodes/ComfyUI-Manager` clone is deliberately absent
 (`comfyui-legacy-manager-absent`). The package is load-bearing: without it `main.py` disables the
 flag, `/api/manager/version` answers 404, and the frontend's Nodes Manager shows *"Please upgrade
 ComfyUI-Manager to version 4.2.1 or higher"* on every page. `comfyui-manager-version` asserts the

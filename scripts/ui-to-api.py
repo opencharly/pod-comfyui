@@ -532,8 +532,8 @@ def match_widget_slots(cls, node_id, info, values):
             continue
         if slot.required:
             if cursor >= total:
-                # VERSION SKEW: the template predates this widget (measured: MoGeInference in
-                # workflow_templates 0.11.112 stores 5 values while ComfyUI 0.46.1 declares 6).
+                # VERSION SKEW: the template predates this widget (it stores fewer values than the
+                # running node declares).
                 # The frontend renders a missing widget at its declared DEFAULT, so the API twin
                 # carries that default. No default means the value is genuinely unknowable.
                 if "default" not in slot.opts:
@@ -552,8 +552,7 @@ def match_widget_slots(cls, node_id, info, values):
         raise widget_mismatch(cls, node_id, slots, total)
     if cursor < total:
         # VERSION SKEW, the other direction: the template stores MORE values than this ComfyUI's
-        # node declares (measured: SaveVideo in workflow_templates 0.11.112 stores 4 values while
-        # ComfyUI 0.46.1 declares filename_prefix, format, format.codec = 3). The frontend assigns
+        # node declares. The frontend assigns
         # widgets positionally and ignores values past the last widget, so the API twin drops the
         # trailing extras — but says so, because it is the only silent-ish case here.
         import sys

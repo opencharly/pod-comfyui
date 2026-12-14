@@ -84,7 +84,7 @@
     }
   },
   "962": {
-    "class_type": "TextGenerate",
+    "class_type": "TextGenerateV2",
     "inputs": {
       "clip": [
         "964",
