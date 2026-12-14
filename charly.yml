@@ -1319,6 +1319,9 @@ check-comfyui-pod:
               id: comfyui-second-writer
               context:
                 - runtime
+              # `deploy add` and `config` of a second deployment build its overlay image, which
+              # takes minutes on an image of this size.
+              timeout: 10m
               exit_status: 0
               stdout:
                 - contains: COMFY-SECOND-WRITER-OK
