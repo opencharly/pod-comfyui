@@ -31,6 +31,8 @@ comfyui:
             the fetch before it execs main.py --listen 0.0.0.0 --port 8188. Each
             piece is verifiable: the pinned app clone, the model dirs, the
             download-tooling packages, and the live /system_stats API on port 8188.
+            Beside it run the Comfy API v2 on port 8189 and the MCP server on port 8190,
+            neither with any authentication.
         # A CANDY DECLARES WHAT IT NEEDS TO RUN; THE BOX DECLARES THE SUBSTRATE'S GPU
         # CONTRACT. This candy needs the supervisord SERVICE and nothing else: it clones
         # ComfyUI (Python), installs it from pixi.toml, and supervises `main.py`. It never
@@ -59,7 +61,9 @@ comfyui:
             # models bind are mounted under the image user's home. Pin it so a bound
             # deployment uses both instead of re-fetching every model into /root.
             HOME: "/home/user"
-            COMFYUI_REF: v0.46.1
+            COMFYUI_REF: v0.48.0
+            # comfy-cli, which the MCP server drives, sends usage analytics unless this is set.
+            DO_NOT_TRACK: "1"
             # GB of VRAM kept completely free and unused, counting other apps.
             # Overridable per deploy (`charly config comfyui -e COMFYUI_VRAM_HEADROOM=4`).
             COMFYUI_VRAM_HEADROOM: "1"
@@ -114,6 +118,9 @@ comfyui:
         provide:
             endpoint:
                 port-8188: {port: 8188}
+                # The Comfy API v2 (comfy-api-proxy) and the MCP server (Streamable HTTP, /mcp).
+                port-8189: {port: 8189}
+                port-8190: {port: 8190}
         mount:
             # The model store is the named store `comfyui-models` (`default:`, below): every deployment
             # of every box naming it mounts it, so what one of them downloaded is there for all.
@@ -129,6 +136,18 @@ comfyui:
               exec: /opt/comfyui/start-comfyui.sh
               restart: always
               working_directory: "%(ENV_HOME)s/ComfyUI"
+              enable: true
+              scope: system
+            - name: comfy-api-proxy
+              exec: /opt/comfyui/start-api-proxy.sh
+              restart: always
+              working_directory: "%(ENV_HOME)s"
+              enable: true
+              scope: system
+            - name: comfy-mcp
+              exec: /opt/comfyui/start-mcp.sh
+              restart: always
+              working_directory: "%(ENV_HOME)s"
               enable: true
               scope: system
         plan:
@@ -731,7 +750,7 @@ comfyui:
                 if ! python3 - "${LM}" "${HOME}/ComfyUI/custom_nodes/charly_templates/example_workflows" <<'PYEOF'
                 import json, pathlib, sys
                 listing = json.load(open(sys.argv[1])).get("charly_templates") or []
-                # MEASURED on this ComfyUI (0.46.1): the entries are plain STRINGS (template names),
+                # MEASURED: the entries are plain STRINGS (template names),
                 # not objects, and carry no `models` field — asserting on one was vacuous.
                 installed = sorted(p.stem for p in pathlib.Path(sys.argv[2]).glob("*.json"))
                 if listing != installed:
@@ -908,8 +927,65 @@ comfyui:
                   --vram-gib "${VRAM_GIB:-0}" \
                   --dest "${TMOD}/example_workflows"
                 exec "${COMFY_PY}" /opt/comfyui/main.py --listen 0.0.0.0 --port 8188 \
-                  --enable-manager --base-directory "${BASE}" \
+                  --enable-manager --enable-assets --base-directory "${BASE}" \
                   --vram-headroom "${COMFYUI_VRAM_HEADROOM}"
+            - run: write the API v2 launcher
+              write: /opt/comfyui/start-api-proxy.sh
+              mode: "0755"
+              run_as: root
+              content: |
+                #!/bin/bash
+                # The Comfy API v2 in front of this pod's ComfyUI. It listens on every interface of
+                # the pod so the published port reaches it, and nothing authenticates:
+                # --allow-insecure-bind is what the proxy requires for that.
+                exec "${HOME}/.pixi/envs/api-proxy/bin/comfy-api-proxy" run \
+                  --comfyui http://127.0.0.1:8188 --host 0.0.0.0 --port 8189 --allow-insecure-bind
+            - run: write the MCP server launcher
+              write: /opt/comfyui/start-mcp.sh
+              mode: "0755"
+              run_as: root
+              content: |
+                #!/bin/bash
+                # comfy-mcp speaks MCP on stdio; mcp-proxy serves it as Streamable HTTP at /mcp. The
+                # bridge keeps its Host check, so it answers requests naming a loopback host.
+                export COMFY_BIN="${HOME}/.pixi/envs/mcp/bin/comfy"
+                exec "${HOME}/.pixi/envs/mcp-bridge/bin/mcp-proxy" --host 0.0.0.0 --port 8190 \
+                  --pass-environment -- "${HOME}/.pixi/envs/mcp/bin/comfy-mcp"
+            - run: write the MCP round-trip probe
+              write: /opt/comfyui/check-mcp.py
+              mode: "0755"
+              run_as: root
+              content: |
+                """Runs one model-free workflow through the MCP server over HTTP."""
+                import asyncio
+                import json
+
+                from mcp import ClientSession
+                from mcp.client.streamable_http import streamable_http_client
+
+                WORKFLOW = {
+                    "1": {"class_type": "EmptyImage",
+                          "inputs": {"width": 64, "height": 64, "batch_size": 1, "color": 0}},
+                    "2": {"class_type": "SaveImage",
+                          "inputs": {"images": ["1", 0], "filename_prefix": "mcp-probe"}},
+                }
+
+
+                async def main():
+                    with open("/tmp/mcp-probe.json", "w") as handle:
+                        json.dump(WORKFLOW, handle)
+                    async with streamable_http_client("http://127.0.0.1:8190/mcp") as streams:
+                        async with ClientSession(streams[0], streams[1]) as session:
+                            await session.initialize()
+                            result = await session.call_tool(
+                                "run_workflow", {"workflow_path": "/tmp/mcp-probe.json"})
+                            text = result.content[0].text
+                            if '"status": "completed"' not in text:
+                                raise SystemExit(f"run_workflow did not complete: {text[:600]}")
+                            print("MCP-WORKFLOW-OK")
+
+
+                asyncio.run(main())
             - check: the image records the ComfyUI release tag it was built from
               id: comfyui-pinned-ref
               # No authored variable here on purpose: a braced ${VAR} the check context cannot
@@ -918,13 +994,13 @@ comfyui:
               # against the server's own API; this check asserts the FILE, which needs no env.
               command: test -s /opt/comfyui/.charly-ref && grep -qE '^v[0-9]+\.[0-9]+' /opt/comfyui/.charly-ref
               exit_status: 0
-            - check: the image carries the exact ComfyUI release tag this candy pins (v0.46.1)
+            - check: the image carries the exact ComfyUI release tag this candy pins (v0.48.0)
               id: comfyui-pinned-ref-exact
               # A LITERAL, not a braced variable: a braced ${...} the check context cannot
               # resolve makes the step SKIP and a skip reads green (see the check above). This
               # literal is the in-tree version witness; the bed additionally asserts the
               # server's own /system_stats version.
-              command: grep -qx 'v0.46.1' /opt/comfyui/.charly-ref
+              command: grep -qx 'v0.48.0' /opt/comfyui/.charly-ref
               exit_status: 0
             - check: the image's pixi env carries the pinned ComfyUI frontend, templates and docs
               id: comfyui-pinned-packages
@@ -934,14 +1010,57 @@ comfyui:
                 /home/user/.pixi/envs/default/bin/python3 - <<'PY'
                 from importlib.metadata import version
                 want = {
-                    "comfyui-frontend-package": "1.59.6",
-                    "comfyui-workflow-templates": "0.11.112",
-                    "comfyui-embedded-docs": "0.5.17",
+                    "comfyui-frontend-package": "1.61.13",
+                    "comfyui-workflow-templates": "0.11.130",
+                    "comfyui-embedded-docs": "0.5.19",
                 }
                 bad = {k: (version(k), v) for k, v in want.items() if version(k) != v}
                 assert not bad, bad
                 print("pinned ComfyUI packages OK")
                 PY
+              exit_status: 0
+            - check: the API v2 and MCP environments carry their pinned releases
+              id: comfyui-companion-packages
+              command: |
+                set -eu
+                /home/user/.pixi/envs/api-proxy/bin/python3 -c 'from importlib.metadata import version as v; assert v("comfy-api-proxy") == "0.1.6"'
+                /home/user/.pixi/envs/mcp/bin/python3 -c 'from importlib.metadata import version as v; assert v("comfy-mcp") == "0.12.0" and v("comfy-cli") == "1.31.0"'
+                /home/user/.pixi/envs/mcp-bridge/bin/python3 -c 'from importlib.metadata import version as v; assert v("mcp-proxy") == "0.15.2"'
+              exit_status: 0
+            - check: the asset API answers
+              id: comfyui-assets-api
+              context: [runtime]
+              eventually: 10m
+              retry_interval: 5s
+              http:
+                http: http://127.0.0.1:${HOST_PORT:8188}/api/assets
+                status: 200
+            - check: the Comfy API v2 answers on its published port without credentials
+              id: comfyui-api-v2
+              context: [runtime]
+              eventually: 10m
+              retry_interval: 5s
+              http:
+                http: http://127.0.0.1:${HOST_PORT:8189}/api/v2/jobs
+                status: 200
+                body:
+                  - contains: '"jobs"'
+            - check: the MCP bridge answers on its published port
+              id: comfyui-mcp-port
+              context: [runtime]
+              eventually: 10m
+              retry_interval: 5s
+              http:
+                http: http://127.0.0.1:${HOST_PORT:8190}/status
+                status: 200
+            - check: a workflow runs to completion through the MCP server
+              id: comfyui-mcp-workflow
+              context: [runtime]
+              eventually: 10m
+              retry_interval: 10s
+              stdout:
+                - contains: MCP-WORKFLOW-OK
+              command: /home/user/.pixi/envs/mcp/bin/python3 /opt/comfyui/check-mcp.py
               exit_status: 0
             - check: the pixi environment interpreter exists at the path the image checks use
               id: comfyui-pixi-python
@@ -1226,13 +1345,13 @@ check-comfyui-pod:
               retry_interval: 10s
               context:
                 - runtime
-            - check: the running server reports the ComfyUI release this box pins (0.46.1)
+            - check: the running server reports the ComfyUI release this box pins (0.48.0)
               id: comfyui-served-version
               http:
                 http: http://127.0.0.1:${HOST_PORT:8188}/system_stats
                 status: 200
                 body:
-                    - contains: '"comfyui_version": "0.46.1"'
+                    - contains: '"comfyui_version": "0.48.0"'
               eventually: 10m
               retry_interval: 10s
               context: [runtime]
@@ -1301,7 +1420,7 @@ check-cachyos-comfyui-pod:
                 http: http://127.0.0.1:${HOST_PORT:8188}/system_stats
                 status: 200
                 body:
-                  - contains: '"comfyui_version": "0.46.1"'
+                  - contains: '"comfyui_version": "0.48.0"'
             - check: the APPLICATION lives in the image at the pinned tag, not in the state volume
               id: comfyui-app-in-image
               context: [runtime]
@@ -1310,7 +1429,7 @@ check-cachyos-comfyui-pod:
                 command: |
                   set -eu
                   test -s /opt/comfyui/.charly-ref
-                  grep -qx 'v0.46.1' /opt/comfyui/.charly-ref
+                  grep -qx 'v0.48.0' /opt/comfyui/.charly-ref
                   test -x /opt/comfyui/start-comfyui.sh
                   # the volume path must NOT hold the application
                   test ! -e "${HOME}/ComfyUI/main.py"

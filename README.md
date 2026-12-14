@@ -18,13 +18,13 @@ tree, writes the model-set manifest, launches the fetch, and then execs
 
 | Property | Value |
 |---|---|
-| Port | `8188` (ComfyUI web UI) |
+| Ports | `8188` (ComfyUI web UI), `8189` (Comfy API v2), `8190` (MCP server, `/mcp`); no authentication, published on loopback |
 | App | `/opt/comfyui` at the pinned `COMFYUI_REF` tag (image-owned) |
-| Service | `comfyui` (`/opt/comfyui/start-comfyui.sh`, `restart: always`) |
+| Services | `comfyui`, `comfy-api-proxy` and `comfy-mcp` (launchers in `/opt/comfyui`, `restart: always`) |
 | Requires | `layer-supervisord` (the GPU **substrate** is the box's — see below) |
-| Volume | `comfyui` at `~/ComfyUI` |
+| Mounts | `comfyui` at `~/ComfyUI`; the named stores `comfyui-models` at `~/ComfyUI/models` and `shared-loras` at `models/loras` |
 | Package | `aria2`, `git-lfs` (arch/fedora) |
-| API | `/system_stats` on `8188` |
+| API | `/system_stats` and `/api/assets` on `8188`, `/api/v2/` on `8189`, `/mcp` on `8190` |
 
 ## How to use it
 
