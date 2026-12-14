@@ -76,8 +76,8 @@ After `charly start`:
 
 ## The API v2 and the MCP server
 
-Each runs as its own service, from its own `pixi` environment, against the ComfyUI of the same
-pod. Neither asks for a token or a Comfy account: publish them on a loopback address only, which
+Each runs as its own service against the ComfyUI of the same pod (the MCP bridge from a `pixi`
+environment of its own, because it needs an older `mcp` library than the server). Neither asks for a token or a Comfy account: publish them on a loopback address only, which
 is the default. Other containers on the pod network reach the API v2 without authentication.
 
 Point an MCP client at `http://127.0.0.1:<published 8190>/mcp`. The bridge accepts requests whose

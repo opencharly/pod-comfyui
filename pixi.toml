@@ -95,24 +95,14 @@ toml = "*"
 chardet = "*"
 
 # ============================================================
-# THE LOCAL API AND MCP SERVERS, each in an environment of its own
+# THE LOCAL API AND MCP SERVERS (they reach ComfyUI over HTTP)
 # ============================================================
-# Their dependencies do not resolve together (comfy-mcp against mcp-proxy), and none of them
-# imports ComfyUI: each talks to it over HTTP. `build.sh` installs these environments.
-
-[feature.api-proxy.dependencies]
-python = ">=3.13,<3.14"
-
-[feature.api-proxy.pypi-dependencies]
 comfy-api-proxy = "==0.1.6"
-
-[feature.mcp.dependencies]
-python = ">=3.13,<3.14"
-
-[feature.mcp.pypi-dependencies]
 comfy-mcp = "==0.12.0"
 comfy-cli = "==1.31.0"
 
+# The MCP HTTP bridge has an environment of its own: mcp-proxy needs `mcp` below 2 and comfy-mcp
+# needs 2.3 or newer, so the two do not resolve together. `build.sh` installs it.
 [feature.mcp-bridge.dependencies]
 python = ">=3.13,<3.14"
 
@@ -121,6 +111,4 @@ mcp-proxy = "==0.15.2"
 
 [environments]
 default = { features = [], solve-group = "default" }
-api-proxy = { features = ["api-proxy"], no-default-feature = true }
-mcp = { features = ["mcp"], no-default-feature = true }
 mcp-bridge = { features = ["mcp-bridge"], no-default-feature = true }

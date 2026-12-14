@@ -1,7 +1,5 @@
 #!/bin/bash
-# The pixi builder installs the default environment only; the local API and MCP servers
-# have environments of their own (pixi.toml).
+# The pixi builder installs the default environment only; the MCP HTTP bridge has an
+# environment of its own (pixi.toml).
 set -eu
-for environment in api-proxy mcp mcp-bridge; do
-  pixi install --frozen --environment "$environment"
-done
+pixi install --frozen --environment mcp-bridge

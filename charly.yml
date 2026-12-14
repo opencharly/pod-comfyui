@@ -938,7 +938,7 @@ comfyui:
                 # The Comfy API v2 in front of this pod's ComfyUI. It listens on every interface of
                 # the pod so the published port reaches it, and nothing authenticates:
                 # --allow-insecure-bind is what the proxy requires for that.
-                exec "${HOME}/.pixi/envs/api-proxy/bin/comfy-api-proxy" run \
+                exec "${HOME}/.pixi/envs/default/bin/comfy-api-proxy" run \
                   --comfyui http://127.0.0.1:8188 --host 0.0.0.0 --port 8189 --allow-insecure-bind
             - run: write the MCP server launcher
               write: /opt/comfyui/start-mcp.sh
@@ -948,9 +948,9 @@ comfyui:
                 #!/bin/bash
                 # comfy-mcp speaks MCP on stdio; mcp-proxy serves it as Streamable HTTP at /mcp. The
                 # bridge keeps its Host check, so it answers requests naming a loopback host.
-                export COMFY_BIN="${HOME}/.pixi/envs/mcp/bin/comfy"
+                export COMFY_BIN="${HOME}/.pixi/envs/default/bin/comfy"
                 exec "${HOME}/.pixi/envs/mcp-bridge/bin/mcp-proxy" --host 0.0.0.0 --port 8190 \
-                  --pass-environment -- "${HOME}/.pixi/envs/mcp/bin/comfy-mcp"
+                  --pass-environment -- "${HOME}/.pixi/envs/default/bin/comfy-mcp"
             - run: write the MCP round-trip probe
               write: /opt/comfyui/check-mcp.py
               mode: "0755"
@@ -1019,12 +1019,11 @@ comfyui:
                 print("pinned ComfyUI packages OK")
                 PY
               exit_status: 0
-            - check: the API v2 and MCP environments carry their pinned releases
+            - check: the API v2, MCP server and bridge carry their pinned releases
               id: comfyui-companion-packages
               command: |
                 set -eu
-                /home/user/.pixi/envs/api-proxy/bin/python3 -c 'from importlib.metadata import version as v; assert v("comfy-api-proxy") == "0.1.6"'
-                /home/user/.pixi/envs/mcp/bin/python3 -c 'from importlib.metadata import version as v; assert v("comfy-mcp") == "0.12.0" and v("comfy-cli") == "1.31.0"'
+                /home/user/.pixi/envs/default/bin/python3 -c 'from importlib.metadata import version as v; assert (v("comfy-api-proxy"), v("comfy-mcp"), v("comfy-cli")) == ("0.1.6", "0.12.0", "1.31.0")'
                 /home/user/.pixi/envs/mcp-bridge/bin/python3 -c 'from importlib.metadata import version as v; assert v("mcp-proxy") == "0.15.2"'
               exit_status: 0
             - check: the asset API answers
@@ -1060,7 +1059,7 @@ comfyui:
               retry_interval: 10s
               stdout:
                 - contains: MCP-WORKFLOW-OK
-              command: /home/user/.pixi/envs/mcp/bin/python3 /opt/comfyui/check-mcp.py
+              command: /home/user/.pixi/envs/default/bin/python3 /opt/comfyui/check-mcp.py
               exit_status: 0
             - check: the pixi environment interpreter exists at the path the image checks use
               id: comfyui-pixi-python
