@@ -1371,7 +1371,7 @@ check-comfyui-pod:
             - check: ComfyUI sees a CUDA device — the runtime injected the host driver
               id: comfyui-cuda-device
               # `type` is the torch device type on each entry of `/system_stats.devices`
-              # (ComfyUI v0.45.3 server.py: `"type": d.type`), so it reads "cuda" only when the
+              # (ComfyUI's server.py: `"type": d.type`), so it reads "cuda" only when the
               # container actually resolved a GPU — which is what the CDI injection is for. An
               # image that baked no driver and got no injection reports "cpu". Asserted through
               # the documented `http:` verb with a body contains matcher, exactly as pod-comfyui
