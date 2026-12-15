@@ -133,21 +133,18 @@ comfyui:
             comfyui: {path: ~/ComfyUI}
         service:
             - name: comfyui
-              exec: /opt/comfyui/start-comfyui.sh
+              exec: "sh -c 'cd %(ENV_HOME)s/ComfyUI && exec /opt/comfyui/start-comfyui.sh'"
               restart: always
-              working_directory: "%(ENV_HOME)s/ComfyUI"
               enable: true
               scope: system
             - name: comfy-api-proxy
-              exec: /opt/comfyui/start-api-proxy.sh
+              exec: "sh -c 'cd %(ENV_HOME)s && exec /opt/comfyui/start-api-proxy.sh'"
               restart: always
-              working_directory: "%(ENV_HOME)s"
               enable: true
               scope: system
             - name: comfy-mcp
-              exec: /opt/comfyui/start-mcp.sh
+              exec: "sh -c 'cd %(ENV_HOME)s && exec /opt/comfyui/start-mcp.sh'"
               restart: always
-              working_directory: "%(ENV_HOME)s"
               enable: true
               scope: system
         plan:
